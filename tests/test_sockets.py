@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from aiohttp import WSMsgType
 
-from ground_control.audio import float_to_pcm16, wav_bytes
+from ground_control.audio import float_to_pcm16, read_wav, wav_bytes
 from ground_control.auth import TokenCheck
 from ground_control.enroll import DEFAULT_PASSAGE
 from ground_control.server import VM, build_app
@@ -252,7 +252,7 @@ async def test_a_session_keeps_what_the_kiosk_said_about_the_wake_word(client, s
     ws = await client.ws_connect("/api/session")
     await ws.send_json({"type": "start", "token": "good", "ticket": approve(client), "device_id": "k1", "mode": "follow",
                         "anchor": base64.b64encode(float_to_pcm16(anchor)).decode(),
-                        "wake_word": "Alexa", "wake_word_engine": "microWakeWord", "wake_word_model": "alexa",
+                        "wake_word": "Alexa", "wake_word_engine": "vsWakeWord", "wake_word_model": "alexa",
                         "seamless": True, "assistant": "assist", "language": "fr", "unknown": "ignored"})
     sid = (await next_of(ws, "ready"))["session"]
     for c in chunks(np.concatenate([user[:3 * SR], np.zeros(2 * SR, dtype=np.float32)])):
@@ -268,7 +268,7 @@ async def test_a_session_keeps_what_the_kiosk_said_about_the_wake_word(client, s
     assert asked == [("Alexa", "fr", int(0.8 * SR))]
     await asyncio.sleep(0.3)
     record = await (await client.get(f"/api/sessions/{sid}", headers=GOOD)).json()
-    assert record["wake"] == {"wake_word": "Alexa", "wake_word_engine": "microWakeWord", "wake_word_model": "alexa",
+    assert record["wake"] == {"wake_word": "Alexa", "wake_word_engine": "vsWakeWord", "wake_word_model": "alexa",
                               "seamless": True, "assistant": "assist", "language": "fr"}
     assert record["released"][0][0] == 0.3 and record["lead_in_s"] == 0.5
     assert [t for t in record["timeline"] if t["kind"] == "wake_word"][0]["found"] is True
@@ -301,6 +301,25 @@ async def test_a_kiosk_turns_the_wake_word_aligner_on_and_off_for_itself(client,
         await ws.close()
     # On for a kiosk that doesn't say, then as it says.
     assert made == [True, False]
+
+
+async def test_the_wake_word_plays_up_to_its_end_when_the_command_started_in_its_recording(client):
+    """An engine that starts the audio when it fires leaves the start of a
+    command said in one breath in the wake word's recording. That start goes
+    in front of the command, so the recording plays up to where the wake word
+    ended. The file stays as the kiosk sent it."""
+    store = client.app[VM].sessions
+    clip = np.linspace(-0.5, 0.5, 2 * 16000, dtype=np.float32)
+    raw = np.zeros(16000, dtype=np.float32)
+    cut = store.save({"mode": "follow", "events": [], "timeline": [
+        {"t": 0.0, "kind": "wake_word", "found": True, "rule": "next sound", "from_clip_s": 0.3, "clip_end_s": 1.3}]},
+        raw=raw, wake=clip)
+    whole = store.save({"mode": "follow", "events": [], "timeline": [
+        {"t": 0.2, "kind": "wake_word", "found": True, "rule": "next sound"}]}, raw=raw, wake=clip)
+    played = read_wav(await (await client.get(f"/api/sessions/{cut}/audio/wake", headers=GOOD)).read())
+    assert len(played) == int(1.3 * 16000) and np.allclose(played, clip[:len(played)], atol=1e-4)
+    assert len(read_wav(store.audio_path(cut, "wake"))) == len(clip)
+    assert len(read_wav(await (await client.get(f"/api/sessions/{whole}/audio/wake", headers=GOOD)).read())) == len(clip)
 
 
 async def test_an_older_kiosk_says_nothing_about_the_wake_word(client):

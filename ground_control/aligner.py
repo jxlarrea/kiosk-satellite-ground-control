@@ -338,6 +338,12 @@ class WakeWordEnd:
     phonemes: str
     ms: int
     """How long finding it took."""
+    before: int = 0
+    """How long before the stream's start the command begins, in samples of
+    the anchor. 0 when the word runs into the stream. A wake word engine that
+    only knows the word was said starts the stream when it fires, some tenths
+    of a second after the word, and a command said in one breath has begun by
+    then. Its first sound is in the anchor."""
 
 
 class Aligner:
@@ -391,4 +397,5 @@ class Aligner:
             return None
         samples = int(round((placed.cut_s - stream_s) * SR))
         return WakeWordEnd(samples=min(max(samples, 0), len(head)), fit=round(placed.fit, 2), rule=placed.rule,
-                           phonemes="".join(placed.phonemes), ms=round((time.perf_counter() - t0) * 1000))
+                           phonemes="".join(placed.phonemes), ms=round((time.perf_counter() - t0) * 1000),
+                           before=min(max(-samples, 0), start - a0))

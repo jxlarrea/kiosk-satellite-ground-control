@@ -823,6 +823,126 @@ def test_a_face_never_names_a_voice_closer_to_someone_else(household, speakers, 
         assert not [t for t in f.timeline if t["kind"] == "face"]
 
 
+# ── a stream that starts after the wake word ──────────────────────────────
+
+def begins_before(seconds: float | None, rule: str = "next sound"):
+    """Stands in for ``Aligner.find``: the wake word ended ``seconds`` before
+    the stream's start, in the wake clip, or it isn't found (None)."""
+    from ground_control.aligner import WakeWordEnd
+
+    def find(anchor, head):
+        find.calls.append((len(anchor), head.copy()))
+        return None if seconds is None else WakeWordEnd(samples=0, fit=-0.9, rule=rule, phonemes="heɪdʒɑːɹvɪs",
+                                                        ms=4, before=int(seconds * SR))
+    find.calls = []
+    return find
+
+
+def fired_late(wake: np.ndarray, command: np.ndarray, late_s: float, tail_s: float = 0.05):
+    """A wake clip and a stream from an engine that fires ``late_s`` after the
+    wake word, with the command said in one breath: the stream starts that
+    far into the command and the wake clip runs ``tail_s`` past that."""
+    heard = np.concatenate([wake, command])
+    start = len(wake) + int(late_s * SR)
+    return heard[:start + int(tail_s * SR)], heard[start:]
+
+
+def run_late(folks, embedder, vad, clip, stream, find, late_start=True):
+    f = Follow(FollowConfig(), ACCURATE, embedder, vad, folks, anchor=clip, wake_word_end=find, late_start=late_start)
+    events = []
+    for c in chunks(stream):
+        events += f.feed(c)
+    events += f.finish()
+    return events, f
+
+
+def test_a_command_begun_before_the_stream_gets_its_start_back_from_the_wake_clip(
+        household, speakers, voice, vad, embedder):
+    """microWakeWord fires about a third of a second after the wake word. Said
+    in one breath, "turn off the lights" reached the assistant as "off the
+    lights", with "turn" in the wake clip."""
+    people, *_ = household
+    command = np.concatenate([talking(voice[speakers[0]]["test"], vad)[:4 * SR], silence(1.5)])
+    clip, stream = fired_late(held_out(speakers[0])[:int(1.2 * SR)], command, 0.30)
+    find = begins_before(0.30)
+    events, f = run_late(people, embedder, vad, clip, stream, find)
+    # Asked once, with the wake clip and the first 0.8 s of the stream as the kiosk sent it.
+    assert len(find.calls) == 1 and find.calls[0][0] == len(clip)
+    assert np.array_equal(find.calls[0][1], stream[:int(0.8 * SR)])
+    # The 0.3 s of the command that the wake clip holds are in front of the stream: the whole command, from its start.
+    assert np.array_equal(f.raw_audio(), command)
+    assert f.released[0][0] == 0 and of(events, "turn_start")[0]["t"] <= 0.3
+    # Silence in front, then the command from its first sound, faded in.
+    sent = f.cleaned_audio()
+    lead = int(0.5 * SR)
+    assert f.lead_in_s == 0.5 and not sent[:lead].any()
+    assert np.allclose(sent[lead + 240:lead + 8000], command[240:8000])
+    assert abs(sent[lead]) < 1e-6
+    stats = of(events, "stats")[0]
+    assert stats["wake_word_s"] == 0.0 and stats["speaker"]["name"] == "Ana"
+    assert [t for t in f.timeline if t["kind"] == "wake_word"] == [
+        {"t": 0.0, "kind": "wake_word", "found": True, "fit": -0.9, "rule": "next sound", "phonemes": "heɪdʒɑːɹvɪs",
+         "ms": 4, "from_clip_s": 0.3, "clip_end_s": 1.2}]
+
+
+def test_after_a_pause_nothing_is_taken_from_the_wake_clip(household, speakers, voice, vad, embedder):
+    """The wake word ended before the stream started and the user then
+    paused: the command is all in the stream, and what the wake clip holds
+    after the word is the room."""
+    people, *_ = household
+    command = np.concatenate([silence(0.6), talking(voice[speakers[0]]["test"], vad)[:4 * SR], silence(1.5)])
+    clip, stream = fired_late(held_out(speakers[0])[:int(1.2 * SR)], command, 0.30)
+    for rule in ("pause", "word end"):
+        events, f = run_late(people, embedder, vad, clip, stream, begins_before(0.30, rule))
+        assert np.array_equal(f.raw_audio(), stream) and f.lead_in_s == 0.0
+        assert [t for t in f.timeline if t["kind"] == "wake_word"] == [
+            {"t": 0.0, "kind": "wake_word", "found": True, "fit": -0.9, "rule": rule, "phonemes": "heɪdʒɑːɹvɪs", "ms": 4}]
+        assert of(events, "stats")[0]["turns"] == 1
+
+
+def test_nothing_of_the_wake_clip_goes_out_when_the_wake_word_isnt_found(household, speakers, voice, vad, embedder):
+    people, *_ = household
+    command = np.concatenate([talking(voice[speakers[0]]["test"], vad)[:4 * SR], silence(1.5)])
+    clip, stream = fired_late(held_out(speakers[0])[:int(1.2 * SR)], command, 0.30)
+    events, f = run_late(people, embedder, vad, clip, stream, begins_before(None))
+    assert np.array_equal(f.raw_audio(), stream) and f.lead_in_s == 0.0
+    assert [t for t in f.timeline if t["kind"] == "wake_word"] == [{"t": 0.0, "kind": "wake_word", "found": False}]
+    assert "wake_word_s" not in of(events, "stats")[0]
+
+
+def test_a_late_stream_goes_through_follow_mode_as_it_always_did_when_nothing_is_taken(
+        household, speakers, voice, vad, embedder):
+    """Kept back until the look for the wake word's end, the stream then goes
+    through as if it had come in piece by piece: the same events, the same audio."""
+    people, *_ = household
+    command = np.concatenate([silence(0.6), talking(voice[speakers[0]]["test"], vad)[:4 * SR], silence(1.5)])
+    clip, stream = fired_late(held_out(speakers[0])[:int(1.2 * SR)], command, 0.30)
+    late_events, late = run_late(people, embedder, vad, clip, stream, begins_before(0.30, "pause"))
+    events, f = run_late(people, embedder, vad, clip, stream, begins_before(0.30, "pause"), late_start=False)
+    assert late.released == f.released and np.array_equal(late.cleaned_audio(), f.cleaned_audio())
+    assert [(e["type"], e.get("turn")) for e in late_events if e["type"] in ("turn_start", "turn_end", "speaker")] == [
+        (e["type"], e.get("turn")) for e in events if e["type"] in ("turn_start", "turn_end", "speaker")]
+
+
+def test_a_stream_that_starts_where_the_wake_word_ended_takes_nothing_from_the_wake_clip(
+        household, speakers, voice, vad, embedder):
+    """vsWakeWord: the stream is the kiosk's own from its first sample, whatever the aligner says about the clip."""
+    people, *_ = household
+    command = np.concatenate([talking(voice[speakers[0]]["test"], vad)[:4 * SR], silence(1.5)])
+    clip, stream = fired_late(held_out(speakers[0])[:int(1.2 * SR)], command, 0.30)
+    events, f = run_late(people, embedder, vad, clip, stream, begins_before(0.30), late_start=False)
+    assert np.array_equal(f.raw_audio(), stream) and f.released[0][0] == 0 and f.lead_in_s == 0.0
+    assert "from_clip_s" not in [t for t in f.timeline if t["kind"] == "wake_word"][0]
+
+
+def test_a_stream_over_before_the_look_for_the_wake_word_goes_through_as_it_came(household, speakers, voice, vad, embedder):
+    people, *_ = household
+    clip = held_out(speakers[0])[:int(1.2 * SR)]
+    stream = silence(0.3)
+    events, f = run_late(people, embedder, vad, clip, stream, begins_before(0.30))
+    assert np.array_equal(f.raw_audio(), stream) and of(events, "stats")[0]["turns"] == 0
+
+
 # ── the last sounds of the wake word ──────────────────────────────────────
 
 def ends_at(seconds: float):

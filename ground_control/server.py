@@ -25,7 +25,7 @@ from aiohttp import WSMsgType, web
 
 from . import __version__
 from .logs import LOGS, line as log_line
-from .audio import float_to_pcm16, pcm16_to_float, read_wav
+from .audio import float_to_pcm16, pcm16_to_float, read_wav, wav_bytes
 from .auth import TokenCheck, bearer
 from .clients import ClientCheck, challenge
 from .enroll import GuidedEnrollment
@@ -758,10 +758,27 @@ async def session_get(request: web.Request) -> web.Response:
     return web.json_response(record)
 
 
+def wake_word_clip_end(record: dict[str, Any] | None) -> float | None:
+    """Where the wake word ends in the kiosk's recording of it, in seconds,
+    when the command's start was taken from that recording
+    (``Follow._with_command_start``). The rest of the recording is the
+    command, and it is in the session's own audio."""
+    for p in (record or {}).get("timeline") or []:
+        if p.get("kind") == "wake_word" and p.get("clip_end_s"):
+            return float(p["clip_end_s"])
+    return None
+
+
 async def session_audio(request: web.Request) -> web.StreamResponse:
-    path = request.app[VM].sessions.audio_path(request.match_info["sid"], request.match_info["kind"])
+    vm = request.app[VM]
+    sid, kind = request.match_info["sid"], request.match_info["kind"]
+    path = vm.sessions.audio_path(sid, kind)
     if path is None:
         raise web.HTTPNotFound(text="no audio for that session")
+    end = wake_word_clip_end(vm.sessions.get(sid)) if kind == "wake" else None
+    if end:
+        # The file stays as the kiosk sent it. What plays is the wake word alone.
+        return web.Response(body=wav_bytes(read_wav(path)[:int(end * 16000)]), content_type="audio/wav")
     return web.FileResponse(path, headers={"Content-Type": "audio/wav"})
 
 

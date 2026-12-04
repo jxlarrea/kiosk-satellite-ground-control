@@ -209,6 +209,7 @@ function wakeWordStep(p, word) {
   const name = word ? `"${word}"` : "the wake word";
   const title = "Wake Word Aligner";
   if (!p.found) return [title, `The end of ${name} wasn't clear enough to tell from the command, so nothing was left out.`, 0];
+  if (p.from_clip_s) return [title, `The command began ${Number(p.from_clip_s).toFixed(2)} s before its audio did, right after ${name}. That start was taken from the wake word's recording and put in front, so the first word is whole. Finding it took ${p.ms} ms.`, 0];
   if (!p.t) return [title, `${name[0].toUpperCase()}${name.slice(1)} was over before the command's audio started. Nothing to leave out.`, 0];
   const how = p.rule === "pause" ? "The user paused after it." : "The command started right after it.";
   return [title, `The first ${Number(p.t).toFixed(2)} s was still ${name} and was left out. Finding it took ${p.ms} ms. ${how}`, p.t];
@@ -435,8 +436,10 @@ export async function render({ id }) {
   }
   if (record.wake_s) {
     // Kept apart from the rest: the kiosk heard it before the session began.
+    // With the command's start taken from this recording, it plays up to where the wake word ended.
+    const wakeEnd = (record.timeline || []).find((p) => p.kind === "wake_word" && p.clip_end_s)?.clip_end_s;
     const [wakeRow, wakeAudio, wakeSpec] = player(`api/sessions/${id}/audio/wake`, "Wake word",
-      "The wake word as the kiosk recorded it. Whoever says it is the user for this command. It's also the first sample of their voice.", secs(record.wake_s));
+      `The wake word as the kiosk recorded it. Whoever says it is the user for this command. It's also the first sample of their voice.${wakeEnd ? " The recording went on into the command. That part is in the audio below." : ""}`, secs(wakeEnd || record.wake_s));
     audioSection = [wakeRow, ...(record.has_audio ? audioSection : [])];
     audios = [wakeAudio, ...audios];
     specs = [wakeSpec, ...specs];

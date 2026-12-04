@@ -499,7 +499,7 @@ class GroundControl:
         wake word is looked for when that and the service's setting are both on."""
         from .follow import Follow, FollowConfig
 
-        find = None
+        find, late = None, False
         phrase = (wake or {}).get("wake_word")
         if align and wake and wake.get("seamless") and phrase and anchor is not None and speaker is None:
             aligner = self.aligner()
@@ -509,11 +509,17 @@ class GroundControl:
                 def find(anchor_audio, head):
                     return aligner.find(anchor_audio, head, str(phrase), language if isinstance(language, str) else None)
 
+                # vsWakeWord starts the stream where the wake word ended. Every other engine
+                # starts it when it fired, after the word, so the start of a command said in
+                # one breath is in the wake clip. Without the engine's name nothing changes.
+                engine = wake.get("wake_word_engine")
+                late = isinstance(engine, str) and engine.strip().lower() != "vswakeword"
+
         cfg = FollowConfig(policy=policy, people=people, short_answers=asked if self.short_answers else False,
                            face=face)
         return Follow(cfg, self.model, self.active, self.vad, self.people,
                       anchor=anchor, speaker=speaker, isolator=self.isolator() if isolation else None,
-                      wake_word_end=find)
+                      wake_word_end=find, late_start=late)
 
     async def run(self, fn, *args):
         return await asyncio.get_running_loop().run_in_executor(self.pool, fn, *args)

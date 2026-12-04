@@ -104,6 +104,7 @@ The Wake Word Aligner leaves that end out. It finds where the wake word ends in 
 
 - **It works with every wake word and every wake word engine.** Only the wake word's text is needed. It is pronounced in English and in the kiosk's language, so a custom wake word works too.
 - **A command said in one breath with the wake word gets half a second of silence in front.** Speech-to-text picks up an extra word when the audio starts on a sound.
+- **A command that began before the audio did gets its start back.** vsWakeWord starts the command's audio where the wake word ended. Other engines, such as microWakeWord and openWakeWord, only know that the wake word was said and start the audio a few tenths of a second after it. If the command is said in one breath it has begun by then, so "turn off the lights" reached the assistant as "off the lights". With those engines the start of the command is taken from the recording of the wake word that the kiosk sends along. The session's audio then starts with that part of the recording, and the session's page plays the wake word up to where it ended. After a pause nothing is taken from it.
 - **When the end of the wake word isn't clear, nothing is left out** and the command goes on as it did before.
 - **It doesn't delay the command.** It runs once while the command's first audio is still held for its voice check.
 
@@ -145,6 +146,8 @@ Isolation needs:
 3. **Enable Trimming** and **Enable Isolation** on in Kiosk Satellite on each kiosk that uses it. Turn it off on a kiosk where the short wait matters more.
 
 Isolation works best on commands of two seconds or more. A command of about a second said over another voice is the hardest case. Some of that voice is often still there in what goes to the assistant.
+
+A command said right after the wake word has almost no audio in front of it, and the user's voice is told from other voices better when the room is heard before the words. A turn that starts in the first 2 seconds of the audio therefore goes to Isolation with 1.5 seconds of the room's quiet in front of it. That quiet is the quietest half second heard so far, repeated. None of it goes to the assistant. A turn later in the audio has the room before it already and goes as it is.
 
 Isolation answers a voiceprint it doesn't hear with near silence. Now and then it takes the user for absent in a command of about a second. A turn that comes back more than 20 dB quieter than it went in is therefore not used: the turn goes to the assistant as Trimming left it, with other voices still under the user's words. The session's page shows **Isolation not used** under **Steps** when that happens.
 

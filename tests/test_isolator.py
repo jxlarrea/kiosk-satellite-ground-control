@@ -618,6 +618,54 @@ def test_isolation_gets_whole_half_seconds_with_no_silence_added(household, spea
     assert all(n >= m for (n, _), (m, _) in zip(back.calls, iso.calls))
 
 
+class Heard:
+    """Stands in for the isolator: half the level, and the audio it was given."""
+
+    def __init__(self) -> None:
+        self.audio: list[np.ndarray] = []
+
+    def clean(self, audio: np.ndarray, voiceprint: np.ndarray) -> np.ndarray:
+        self.audio.append(audio.copy())
+        return audio * 0.5
+
+
+def test_a_first_command_reaches_isolation_with_the_rooms_quiet_in_front(household, speakers, voice, vad, embedder):
+    """A first command has almost nothing in front of it, and the isolator
+    then returns a short one untouched or as nothing more often. The quietest
+    half second heard so far goes in front of it, repeated. A later turn has
+    the room heard before it already and goes as it always did."""
+    people, _, _ = household
+    user, tv = held_out(speakers[0]), voice[speakers[2]]["test"]
+    s = (Script().add("quiet", silence(0.37)).add("user", user[2 * SR:int(3.3 * SR)]).add("tv", tv[:int(1.7 * SR)])
+         .add("user", user[6 * SR:int(7.45 * SR)]).add("quiet", silence(1.5)))
+
+    def session(**cfg):
+        iso = Heard()
+        f = Follow(FollowConfig(**cfg), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)], isolator=iso)
+        events = [e for c in chunks(s.audio) for e in f.feed(c)] + f.finish()
+        return iso, f, [e["audio"] for e in of(events, "audio") if not e.get("keepalive")]
+
+    off, f_off, sent_off = session(isolation_quiet_lead_s=0.0)
+    on, f_on, sent_on = session()
+    assert FollowConfig().isolation_quiet_lead_s == 1.5
+    first, plain = on.audio[0], off.audio[0]
+    added = len(first) - len(plain)
+    # Between 1 and 2 s more: the lead, and the stream from its first sample
+    # where half a second of it could be left out. Still a whole number of half seconds.
+    assert SR <= added <= 2 * SR and len(first) % (SR // 2) == 0
+    assert np.array_equal(first[-len(plain):], plain)
+    # What is in front is no louder than the quietest half second of the audio as it went before.
+    level = lambda x: float(np.sqrt(np.mean(x ** 2)))
+    quietest = min(level(plain[i:i + SR // 2]) for i in range(0, len(plain) - SR // 2 + 1, 800))
+    assert level(first[:SR]) <= quietest * 1.01
+    # The same turns go on, and what is sent is the turn itself with none of the lead in it.
+    assert f_on.released == f_off.released
+    assert np.allclose(np.concatenate(sent_on), np.concatenate(sent_off))
+    # A turn later in the stream gets no lead.
+    assert len(on.audio) == len(off.audio) > 1
+    assert all(np.array_equal(a, b) for a, b in zip(on.audio[1:], off.audio[1:]))
+
+
 class Swaps:
     """Stands in for an isolator that takes from a lone voice: another voice comes back in its place, as loud."""
 

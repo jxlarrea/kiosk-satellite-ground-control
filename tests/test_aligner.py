@@ -198,6 +198,22 @@ def test_the_end_of_a_wake_word_before_a_pause_is_found(model):
 
 
 @needs_espeak
+def test_a_command_begun_before_the_stream_is_found_in_the_wake_clip(model):
+    """An engine that only knows the wake word was said starts the stream
+    when it fires, after the word. A command said in one breath has begun by
+    then, and where it begins is in the wake clip."""
+    wake, command = say("Alexa"), say("what time is it")
+    for late in (0.20, 0.35):
+        # The stream starts this long after the wake word ended.
+        found = model.find(*heard(wake, command, 0.0, -late), "Alexa", "en")
+        assert found is not None and found.samples == 0
+        # Where the word ended, give or take what the model can place.
+        assert late - 0.05 <= found.before / SR <= late + 0.08
+    # A word that runs into the stream is in none of this.
+    assert model.find(*heard(wake, command, 0.0, 0.15), "Alexa", "en").before == 0
+
+
+@needs_espeak
 def test_another_wake_word_than_the_one_said_cuts_nothing_of_the_command(model):
     wake, command = say("Alexa"), say("what time is it")
     found = model.find(*heard(wake, command, 0.0, 0.15), "Hey Jarvis", "en")
@@ -226,3 +242,21 @@ def test_a_kiosk_can_turn_the_wake_word_aligner_off_for_itself(cfg):
     assert vm.new_follow(anchor=clip, wake=wake, align=False)._find_end is None
     vm.update_settings({"aligner": False})
     assert vm.new_follow(anchor=clip, wake=wake)._find_end is None
+
+
+@needs_espeak
+def test_only_vswakeword_is_taken_to_start_the_stream_where_the_wake_word_ended(cfg):
+    """Every other engine starts it when it fired, so for those the start of
+    a command said in one breath is looked for in the wake clip. A kiosk that
+    doesn't name its engine is handled as before."""
+    from ground_control.service import GroundControl
+
+    vm = GroundControl(cfg)
+    clip = np.zeros(2 * SR, np.float32)
+    wake = {"wake_word": "Alexa", "language": "en", "seamless": True}
+    assert vm.new_follow(anchor=clip, wake=wake)._head_held is None
+    assert vm.new_follow(anchor=clip, wake={**wake, "wake_word_engine": "vsWakeWord"})._head_held is None
+    for engine in ("microWakeWord", "openWakeWord", "pryon"):
+        assert vm.new_follow(anchor=clip, wake={**wake, "wake_word_engine": engine})._head_held == []
+    # Not without Talk right after the wake word, where the wake word is never in the stream.
+    assert vm.new_follow(anchor=clip, wake={**wake, "wake_word_engine": "microWakeWord", "seamless": False})._head_held is None

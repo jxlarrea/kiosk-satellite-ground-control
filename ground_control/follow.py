@@ -50,6 +50,7 @@ from typing import Any
 import numpy as np
 
 from . import SAMPLE_RATE
+from .aligner import stream_start
 from .engine import QUANTUM, Embedder
 from .isolator import QUANTUM as ISOLATOR_QUANTUM
 from .models import ISOLATOR_MODEL, SpeakerModel
@@ -60,6 +61,8 @@ from .vulkan import Failed as IsolationFailed
 _LOG = logging.getLogger(__name__)
 
 SR = SAMPLE_RATE
+COMMAND_BEGAN = ("next sound", "rise")
+"""The aligner's rules (``aligner.Placed.rule``) that say the command follows the wake word with no pause."""
 MAX_AUDIO_EVENT = SR // 2
 """The most audio in one event: what the kiosk forwards as one message to Home Assistant."""
 
@@ -82,6 +85,17 @@ class FollowConfig:
     second after the last one that the end of the turn waits for, it tells
     better what isn't the user: 2 to 2.5 dB more of the TV goes, measured on
     Echo Show 8 sessions."""
+    isolation_quiet_lead_s: float = 1.5
+    """For a turn that starts less than ``isolation_context_s`` into the
+    stream, this much of the room's own quiet goes in front of what the Voice
+    Isolator gets: the quietest half second heard so far, repeated. 0 turns
+    it off. A first command has almost nothing in front of it, and the Voice
+    Isolator returns a short one untouched or as nothing more often than a
+    turn with the room heard before it. On 440 saved sessions with 1.5 s of
+    it, first commands returned as nothing went from 37 to 9 and those with
+    the TV audible that came back cleaned from 38 to 73 of 167. The Voice
+    Isolator gets a median 3.5 s of audio for a first command where it got
+    2.1 s."""
     isolation_fit: str = "cut"
     """How the audio handed to the Voice Isolator comes to a whole number of
     half seconds, the lengths it runs at: ``cut`` leaves out the start of the
@@ -341,6 +355,12 @@ class FollowConfig:
     it"), so this much silence goes in front."""
     fade_in_s: float = 0.015
     """The first of the audio after that silence fades in, so the cut doesn't click."""
+    wake_lead_s: float = 1.0
+    """For a kiosk whose wake word engine starts the stream when it fires and
+    not where the word ended (``Follow(late_start=True)``): the most of the
+    wake clip that can go back in front of the stream. Such an engine fires
+    some tenths of a second after the word, 0.28 to 0.51 s for
+    microWakeWord, and a command said in one breath has begun by then."""
     face: Callable[[], str | None] | None = None
     """Confirm voices with faces: who Face Recognition says is at the kiosk
     right now, when the kiosk has it on. A voice under the recognition
@@ -356,10 +376,17 @@ class Follow:
     def __init__(self, cfg: FollowConfig, model: SpeakerModel, embedder: Embedder,
                  vad: VadModel, people: People, anchor: np.ndarray | None = None,
                  speaker: str | None = None, isolator=None,
-                 wake_word_end: Callable[[np.ndarray, np.ndarray], Any] | None = None) -> None:
+                 wake_word_end: Callable[[np.ndarray, np.ndarray], Any] | None = None,
+                 late_start: bool = False) -> None:
         """``wake_word_end``: finds the end of the wake word from the anchor
         and the start of the stream (``Aligner.find``), for a kiosk with "Talk
-        right after the wake word" on. Without it nothing is looked for."""
+        right after the wake word" on. Without it nothing is looked for.
+
+        ``late_start``: the kiosk's wake word engine starts the stream when it
+        fires and not where the word ended, so the start of a command said in
+        one breath is in the anchor and not in the stream. It then goes in
+        front of the stream (``_with_command_start``). Only with
+        ``wake_word_end``, which says where the command begins in the anchor."""
         self.cfg = cfg
         self.isolator = isolator
         """Isolation's model (the Voice Isolator), or None. It needs the Accurate model's voiceprints."""
@@ -474,6 +501,10 @@ class Follow:
         """Set until the end of the wake word has been looked for."""
         self._wake_end = 0
         """How much of the stream's start is still the wake word, in samples."""
+        self._pre = 0
+        """How much audio from the anchor is in front of the stream, in samples: the start of a command that began before the stream did."""
+        self._head_held: list[np.ndarray] | None = [] if late_start and self._find_end is not None else None
+        """The stream's first audio, kept back until the end of the wake word has been looked for."""
         self._lead_in_due = False
         self.wake_word: dict[str, Any] | None = None
         """What looking for the end of the wake word found, once it has run."""
@@ -547,9 +578,54 @@ class Follow:
 
     # ── input ─────────────────────────────────────────────────────────────
 
+    def _with_command_start(self, audio: np.ndarray, final: bool) -> np.ndarray | None:
+        """The stream's first audio once enough of it is in to look for the
+        end of the wake word, with the start of the command in front of it
+        when that is in the anchor. None until then.
+
+        An engine that starts the stream when it fires does so after the wake
+        word, and a command said in one breath has begun by then: "turn off
+        the lights" reached the assistant as "off the lights". When the
+        command began before the stream, the anchor from there to the
+        stream's start goes in front and the stream is taken to start there.
+        After a pause, or with the word running into the stream, nothing of
+        the anchor is used and the stream goes on as it came."""
+        self._head_held.append(audio)
+        head = np.concatenate(self._head_held)
+        wait = int(self.cfg.wake_word_wait_s * SR)
+        if len(head) < wait and not final:
+            return None
+        self._head_held = None
+        if len(head) < wait:
+            return head  # over before the look: it runs on what there is, as always
+        find, self._find_end = self._find_end, None
+        try:
+            found = find(self.anchor_audio, head[:wait].copy())
+        except Exception:  # noqa: BLE001 - the command goes on as it would have without this
+            _LOG.exception("looking for the end of the wake word failed")
+            return head
+        before = 0
+        if found is not None and getattr(found, "rule", None) in COMMAND_BEGAN:
+            start = stream_start(self.anchor_audio, head)
+            before = min(int(getattr(found, "before", 0)), start, int(self.cfg.wake_lead_s * SR))
+        if not before:
+            self._place_wake_word(found, wait)
+            return head
+        self._pre = before
+        self._lead_in_due = True  # it starts on a sound, right where the wake word ended
+        self.wake_word = {"found": True, "fit": found.fit, "rule": found.rule, "phonemes": found.phonemes,
+                          "ms": found.ms, "from_clip_s": round(before / SR, 3),
+                          "clip_end_s": round((start - before) / SR, 3)}
+        self.timeline.append({"t": 0.0, "kind": "wake_word", **self.wake_word})
+        return np.concatenate([self.anchor_audio[start - before:start], head])
+
     def feed(self, audio: np.ndarray) -> list[dict[str, Any]]:
-        events, self._pending_events = self._pending_events, []
         audio = audio.astype(np.float32)
+        if self._head_held is not None:
+            audio = self._with_command_start(audio, final=False)
+            if audio is None:
+                return []
+        events, self._pending_events = self._pending_events, []
         t0 = time.process_time()
         self._buf = np.concatenate([self._buf, audio])
         self.n += len(audio)
@@ -590,7 +666,14 @@ class Follow:
             events.append({"type": "keepalive", "t": t, "ms": round(self.cfg.keepalive_s * 1000)})
 
     def finish(self) -> list[dict[str, Any]]:
+        early: list[dict[str, Any]] = []
+        if self._head_held is not None:
+            # Over before the end of the wake word was looked for: what came in goes through now.
+            head = self._with_command_start(np.zeros(0, dtype=np.float32), final=True)
+            if len(head):
+                early = self.feed(head)
         events, self._pending_events = self._pending_events, []
+        events = early + events
         self._decide(events, final=True)
         if self.in_turn and self.turns == 1 and self._held:
             # A held first turn settles who the user is as it ends, see ``_end_turn``.
@@ -649,11 +732,15 @@ class Follow:
         except Exception:  # noqa: BLE001 - the command goes on as it would have without this
             _LOG.exception("looking for the end of the wake word failed")
             return
+        self._place_wake_word(found, len(head))
+
+    def _place_wake_word(self, found: Any, head: int) -> None:
+        """What the look for the end of the wake word found, in the first ``head`` samples of the stream."""
         if found is None:
             self.wake_word = {"found": False}
             self.timeline.append({"t": 0.0, "kind": "wake_word", "found": False})
             return
-        self._wake_end = max(0, min(int(found.samples), len(head)))
+        self._wake_end = max(0, min(int(found.samples), head))
         self._lead_in_due = self._wake_end > 0
         self.wake_word = {"found": True, "fit": found.fit, "rule": found.rule, "phonemes": found.phonemes,
                           "ms": found.ms}
@@ -1084,7 +1171,7 @@ class Follow:
                 if look is not None and look[:2] == (ctx, self.n) and look[2] is voiceprint:
                     around = look[3]  # what recognized the user is what goes out
                 else:
-                    around = self.isolator.clean(self._audio(ctx, self.n).copy(), voiceprint)
+                    around = self._isolated(ctx, self.n, start, voiceprint)
             except IsolationFailed as err:
                 # The GPU didn't answer (Vulkan image): the turn goes on as Trimming left it.
                 _LOG.warning("Isolation not used for this command: %s", err)
@@ -1193,6 +1280,22 @@ class Follow:
             return ctx - (ISOLATOR_QUANTUM - over)
         # Never into the turn itself: then it goes as it is.
         return ctx + over if ctx + over <= start else ctx
+
+    def _isolated(self, ctx: int, end: int, start: int, voiceprint: np.ndarray) -> np.ndarray:
+        """What the Voice Isolator makes of the audio from ``ctx`` to ``end``
+        for a turn that starts at ``start``, with the room's quiet in front
+        of it when the turn starts early in the stream (``isolation_quiet_lead_s``)."""
+        lead_n = int(self.cfg.isolation_quiet_lead_s * SR)
+        if not lead_n or self._base or start >= int(self.cfg.isolation_context_s * SR) or end < ISOLATOR_QUANTUM:
+            return self.isolator.clean(self._audio(ctx, end).copy(), voiceprint)
+        heard = self._audio(max(0, end - 6 * SR), end)
+        at = min(range(0, len(heard) - ISOLATOR_QUANTUM + 1, 800),
+                 key=lambda i: float(np.mean(heard[i:i + ISOLATOR_QUANTUM] ** 2)))
+        lead = np.resize(heard[at:at + ISOLATOR_QUANTUM], lead_n)
+        # From the stream's first sample, with the start of the lead cut so the whole is a number of half seconds.
+        lead = lead[(lead_n + end) % ISOLATOR_QUANTUM:]
+        out = self.isolator.clean(np.concatenate([lead, self._audio(0, end)]), voiceprint)
+        return out[len(lead) + ctx:]
 
     def _turn_score(self, audio: np.ndarray, base: int, a: int, b: int) -> float:
         """A turn scored as a whole against the voice being followed, with the
@@ -1573,7 +1676,7 @@ class Follow:
         ctx = self._isolation_from(start, self.cfg.isolation_context_s, self.n)
         t0 = time.perf_counter()
         try:
-            around = self.isolator.clean(self._audio(ctx, self.n).copy(), row)
+            around = self._isolated(ctx, self.n, start, row)
         except IsolationFailed as err:
             _LOG.warning("Isolation not used to recognize this command: %s", err)
             return False
