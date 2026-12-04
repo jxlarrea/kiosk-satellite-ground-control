@@ -2,7 +2,7 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
-## Unreleased
+## v2026.12.2 - 2026-12-03
 
 ### Fixed
 - **The first word of a command said in one breath was cut off with microWakeWord and openWakeWord.** With **Talk right after the wake word** on, these engines start the command's audio a few tenths of a second after the wake word, when a command said without a pause has already begun. "Hey Jarvis, turn off the lights" reached the assistant as "off the lights" and the session showed "turn" as part of the wake word. The start of the command is now taken from the recording of the wake word that the kiosk already sends. The Wake Word Aligner finds where the wake word ends in it and the command starts there. The session's page says so under **Steps** and plays the wake word up to where it ended. Sessions with vsWakeWord are unchanged.
