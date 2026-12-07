@@ -161,6 +161,8 @@ export async function render({ area } = {}) {
       h("div", { class: "card" },
         row("Other voice threshold", `Two checks in a row under this score mean someone else is talking. ${s.default_other_threshold} by default.`,
           number("oth", s.other_threshold, "other_threshold"), "oth"),
+        row("Silence after the last word", `Sends ${s.tail_silence_s} seconds of silence after each command. Some speech to text, such as Google Cloud's, needs it to return the last word whole. It is plain silence and never the room after the word.`,
+          toggle(s.tail_silence, "Silence after the last word", (v) => save({ tail_silence: v }))),
         hint("Turn Trimming on or off for each kiosk in Kiosk Satellite under Ground Control > Voice Match.")),
 
       section("Wake Word Aligner", "The end of the wake word, such as the \"xa\" of \"Alexa\", is left out of the command."),

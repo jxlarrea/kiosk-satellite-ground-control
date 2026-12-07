@@ -411,12 +411,13 @@ export async function render({ id }) {
   let specs = [];
   if (record.has_audio) {
     const [rawRow, rawAudio, rawSpec] = player(`api/sessions/${id}/audio/raw`, "As heard", "As heard by the kiosk's microphone.", secs(total));
+    const tail = record.tail_s ? ` ${record.tail_s} s of silence went out after it, which some speech to text needs to get the last word whole. That silence is not in this recording.` : "";
     const lead = record.lead_in_s ? ` ${record.lead_in_s} s of silence was put in front of it because the command started right after the wake word.` : "";
     const [cleanRow, cleanAudio, cleanSpec] = follow
       ? player(`api/sessions/${id}/audio/clean`, "Sent to the assistant",
         (stats.isolation_skipped || stats.isolation_failed ? "Only the user's speech: other voices left out between their words. Isolation wasn't used for all of it, see Steps."
           : stats.isolated_ms !== undefined ? "Only the user's speech: other voices left out between their words and removed under them."
-          : "Only the user's speech without the other voices.") + lead,
+          : "Only the user's speech without the other voices.") + lead + tail,
         secs((stats.released_s ?? 0) + (record.lead_in_s || 0)))
       : player(`api/sessions/${id}/audio/clean`, record.mode === "gated" ? "Sent to the assistant" : "Cleaned",
         "Other voices replaced with silence.", secs(sent));

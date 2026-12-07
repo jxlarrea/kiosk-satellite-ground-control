@@ -2,6 +2,11 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
+## Unreleased
+
+### Fixed
+- **The last word of a command was cut short with Google Cloud speech to text (Kiosk Satellite #1738).** With Trimming, the audio sent to the assistant ended where the user's voice ended. Google Cloud's speech to text needs a little audio after the last word and returned "was ist auf p" for "was ist auf Picknick". 0.3 seconds of silence is now sent after each command. It is plain silence and never the room after the word, where a TV could be talking. Of 24 test commands, Google cut 12 short before and none now. Nothing changes in what Trimming keeps or leaves out, and the silence is not part of the session's saved audio. It is on by default and can be turned off with the new **Silence after the last word** setting under **Settings > Voice Match**.
+
 ## v2026.12.2 - 2026-12-03
 
 ### Fixed

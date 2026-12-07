@@ -49,7 +49,7 @@ def test_a_turn_goes_out_cleaned_when_it_ends(household, speakers, voice, vad, e
     for c in chunks(s.audio):
         events += f.feed(c)
     events += f.finish()
-    speech = [e for e in events if not e.get("keepalive")]
+    speech = [e for e in events if not (e.get("keepalive") or e.get("tail"))]
     kinds = [e["type"] for e in speech]
     # Only a little silence goes out during a turn: each turn's audio comes
     # right before its end, in pieces of half a second at most.
@@ -104,7 +104,7 @@ def test_a_turn_isolation_returns_as_near_silence_goes_on_as_it_was(household, s
     assert steps[0]["skipped"] is True and steps[0]["kept_db"] == -46
     assert all("skipped" not in p for p in steps[1:])
     assert of(events, "stats")[0]["isolation_skipped"] == 1 and f.isolation_skipped == 1
-    sent = np.concatenate([e["audio"] for e in of(events, "audio") if not e.get("keepalive")])
+    sent = np.concatenate([e["audio"] for e in of(events, "audio") if not (e.get("keepalive") or e.get("tail"))])
     raw = np.concatenate([s.audio[a:b] for a, b in f.released])
     first = int(round(of(events, "turn_end")[0]["t"] * SR)) - f.released[0][0]
     turn1 = sum(b - a for a, b in f.released if b <= f.released[0][0] + first + 1)
@@ -149,7 +149,7 @@ def test_a_turn_the_gpu_doesnt_answer_for_goes_on_as_it_was(household, speakers,
     assert all("skipped" not in p for p in steps[1:])
     stats = of(events, "stats")[0]
     assert stats["isolation_failed"] == 1 and "isolation_skipped" not in stats
-    sent = np.concatenate([e["audio"] for e in of(events, "audio") if not e.get("keepalive")])
+    sent = np.concatenate([e["audio"] for e in of(events, "audio") if not (e.get("keepalive") or e.get("tail"))])
     raw = np.concatenate([s.audio[a:b] for a, b in f.released])
     first = int(round(of(events, "turn_end")[0]["t"] * SR)) - f.released[0][0]
     turn1 = sum(b - a for a, b in f.released if b <= f.released[0][0] + first + 1)
@@ -254,7 +254,7 @@ def test_a_short_command_is_isolated_with_the_users_profile(household, speakers,
     assert len(iso.calls) == 1 and np.allclose(iso.calls[0][1], rows[ids.index(ana.id)])
     # Who it is comes before the speech, and the speech before the end of the
     # turn. Only the keepalive silence can go out earlier.
-    kinds = [e["type"] for e in events if not e.get("keepalive")]
+    kinds = [e["type"] for e in events if not (e.get("keepalive") or e.get("tail"))]
     assert kinds.index("speaker") < kinds.index("audio") < kinds.index("turn_end")
 
 
@@ -326,7 +326,7 @@ def test_a_held_turn_starts_after_the_end_of_the_wake_word(household, speakers, 
     for c in chunks(audio):
         events += f.feed(c)
     events += f.finish()
-    speech = [e for e in of(events, "audio") if not e.get("keepalive")]
+    speech = [e for e in of(events, "audio") if not (e.get("keepalive") or e.get("tail"))]
     assert max(len(e["audio"]) for e in speech) <= SR // 2
     sent = np.concatenate([e["audio"] for e in speech])
     cut, lead = int(0.30 * SR), int(0.5 * SR)
@@ -401,6 +401,26 @@ def test_the_wake_word_aligner_loads_with_the_first_command_that_needs_it(cfg):
         vm.close()
 
 
+def test_silence_after_the_last_word_is_a_setting_that_is_on(cfg):
+    """The silence after a command is on unless the setting turns it off, for every kiosk."""
+    from ground_control.service import GroundControl
+
+    vm = GroundControl(cfg)
+    try:
+        assert vm.settings()["tail_silence"] is True and vm.settings()["tail_silence_s"] == 0.3
+        assert vm.new_follow().cfg.tail_silence_s == 0.3
+        vm.update_settings({"tail_silence": False})
+        assert vm.settings()["tail_silence"] is False
+        assert vm.new_follow().cfg.tail_silence_s == 0.0
+        again = GroundControl(cfg)
+        assert again.tail_silence is False and again.new_follow().cfg.tail_silence_s == 0.0
+        again.close()
+        vm.update_settings({"tail_silence": True})
+        assert vm.new_follow().cfg.tail_silence_s == 0.3
+    finally:
+        vm.close()
+
+
 def test_short_answers_follow_what_the_kiosk_says_and_the_setting(cfg):
     """A reply to something Home Assistant asked can be a short answer. A
     kiosk that doesn't say how the turn started leaves it to whether a wake
@@ -442,7 +462,7 @@ def test_a_later_turn_is_judged_on_what_isolation_returns(household, speakers, v
     # The second turn was judged, and its start came with its audio once it had passed.
     judged = [p for p in f.timeline if p.get("judged")]
     assert judged and not judged[-1].get("left_out")
-    kinds = [e["type"] for e in events if e["type"] in ("turn_start", "turn_end") or (e["type"] == "audio" and not e.get("keepalive"))]
+    kinds = [e["type"] for e in events if e["type"] in ("turn_start", "turn_end") or (e["type"] == "audio" and not (e.get("keepalive") or e.get("tail")))]
     second = len(kinds) - 1 - kinds[::-1].index("turn_start")
     assert kinds[second + 1] == "audio" and kinds[-1] == "turn_end"
     assert [e["turn"] for e in of(events, "turn_start")] == [1, 2]
@@ -466,7 +486,7 @@ def test_a_later_turn_is_judged_on_what_isolation_returns(household, speakers, v
     assert stats["turns"] == 2 and stats["left_out"] >= 1
     assert [e["turn"] for e in of(events, "turn_start")] == [1, 2] and len(of(events, "turn_end")) == 2
     assert s.released_from("tv", f.released) < 0.3 and s.released_from("user", f.released) > 3.5
-    sent = sum(len(e["audio"]) for e in of(events, "audio") if not e.get("keepalive"))
+    sent = sum(len(e["audio"]) for e in of(events, "audio") if not (e.get("keepalive") or e.get("tail")))
     assert sent == sum(b - a for a, b in f.released)
 
     # Turned off, or without Isolation, nothing is held to be judged.
@@ -558,7 +578,7 @@ def test_a_voice_is_turned_away_at_the_end_of_the_first_turn_on_what_isolation_r
     assert len(looks) == 2 and "score" not in looks[0] and looks[1]["score"] >= ACCURATE.threshold
     # No third run of Isolation: what recognized the user is what goes out.
     assert iso.calls == 2
-    sent = np.concatenate([e["audio"] for e in of(events, "audio") if not e.get("keepalive")])
+    sent = np.concatenate([e["audio"] for e in of(events, "audio") if not (e.get("keepalive") or e.get("tail"))])
     assert float(np.abs(sent).max()) > 0.01
     assert [e["type"] for e in events if e["type"] in ("speaker", "turn_start", "turn_end", "rejected")][-1] == "turn_end"
 
@@ -567,7 +587,7 @@ def test_a_voice_is_turned_away_at_the_end_of_the_first_turn_on_what_isolation_r
     f, events = session(iso)
     assert of(events, "stats")[0]["rejected"] and iso.calls == 2
     assert of(events, "rejected")[0]["t"] * SR >= user_b - SR // 2
-    assert not [e for e in of(events, "audio") if not e.get("keepalive")]
+    assert not [e for e in of(events, "audio") if not (e.get("keepalive") or e.get("tail"))]
 
     # A voice that talks on and on is turned away at ``reject_late_s`` of speech.
     long_tv = np.concatenate([silence(0.3), np.tile(tv[:4 * SR], 3)])
@@ -605,7 +625,7 @@ def test_isolation_gets_whole_half_seconds_with_no_silence_added(household, spea
     iso, f, events = session()
     assert iso.calls and all(n % (SR // 2) == 0 for n, _ in iso.calls)
     # Only the audio before a turn is left out: what goes on is the turn, whole.
-    sent = np.concatenate([e["audio"] for e in of(events, "audio") if not e.get("keepalive")])
+    sent = np.concatenate([e["audio"] for e in of(events, "audio") if not (e.get("keepalive") or e.get("tail"))])
     assert np.allclose(sent, np.concatenate([s.audio[a:b] for a, b in f.released]) * 0.5)
     assert s.released_from("user", f.released) > 2.0
 
@@ -616,6 +636,48 @@ def test_isolation_gets_whole_half_seconds_with_no_silence_added(household, spea
     # Taking more of the audio before the turn instead also fits, when there is more.
     back, _, _ = session(isolation_fit="back")
     assert all(n >= m for (n, _), (m, _) in zip(back.calls, iso.calls))
+
+
+def test_silence_follows_a_turns_last_audio(household, speakers, voice, vad, embedder):
+    """A turn ends at the last frame of the user's voice and the kiosk closes
+    the audio there. Google Cloud's speech to text then lost the end of the
+    last word ("was ist auf p" for "was ist auf Picknick", Kiosk Satellite
+    #1738) and heard it whole with 0.3 s of silence after it. Each turn's
+    audio is followed by 0.3 s of digital silence. It is not the room after
+    the word, which can hold a TV, and it is not kept with the sent audio."""
+    people, _, _ = household
+    user, tv = held_out(speakers[0]), voice[speakers[2]]["test"]
+    s = (Script().add("quiet", silence(0.3)).add("user", user[2 * SR:5 * SR]).add("tv", tv[:2 * SR])
+         .add("user", user[6 * SR:8 * SR]).add("tv", tv[2 * SR:4 * SR]).add("quiet", silence(1.5)))
+
+    def session(isolator, **cfg):
+        f = Follow(FollowConfig(**cfg), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)], isolator=isolator)
+        return f, [e for c in chunks(s.audio) for e in f.feed(c)] + f.finish()
+
+    for isolator in (None, Halves()):
+        f, events = session(isolator)
+        assert FollowConfig().tail_silence_s == 0.3 and f.tail_s == 0.3
+        ends = [i for i, e in enumerate(events) if e["type"] == "turn_end"]
+        assert len(ends) == 2
+        for i in ends:
+            # Right before the turn's end: 0.3 s of zeros, after the turn's own audio.
+            tail = events[i - 1]
+            assert tail["type"] == "audio" and tail.get("tail") and len(tail["audio"]) == int(0.3 * SR) and not tail["audio"].any()
+            before = [e for e in events[:i - 1] if e["type"] == "audio" and not e.get("keepalive")]
+            assert before and not before[-1].get("tail") and before[-1]["audio"].any()
+        assert len([e for e in events if e.get("tail")]) == 2
+        # What is kept as sent is the user's speech alone, as before.
+        speech = np.concatenate([e["audio"] for e in of(events, "audio") if not (e.get("keepalive") or e.get("tail"))])
+        assert len(f.cleaned_audio()) == len(speech) == sum(b - a for a, b in f.released)
+        # Turned off, nothing follows a turn.
+        off, off_events = session(isolator, tail_silence_s=0.0)
+        assert not [e for e in off_events if e.get("tail")] and off.tail_s == 0.0 and off.released == f.released
+
+    # A voice that is turned away gets no audio at all, silence included.
+    guest = held_out(speakers[2])
+    f = Follow(FollowConfig(policy="enrolled"), ACCURATE, embedder, vad, people, anchor=guest[: int(1.2 * SR)], isolator=Halves())
+    events = [e for c in chunks(np.concatenate([guest[2 * SR:6 * SR], silence(1.5)])) for e in f.feed(c)] + f.finish()
+    assert of(events, "stats")[0]["rejected"] and not [e for e in events if e.get("tail")]
 
 
 class Heard:
@@ -643,7 +705,7 @@ def test_a_first_command_reaches_isolation_with_the_rooms_quiet_in_front(househo
         iso = Heard()
         f = Follow(FollowConfig(**cfg), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)], isolator=iso)
         events = [e for c in chunks(s.audio) for e in f.feed(c)] + f.finish()
-        return iso, f, [e["audio"] for e in of(events, "audio") if not e.get("keepalive")]
+        return iso, f, [e["audio"] for e in of(events, "audio") if not (e.get("keepalive") or e.get("tail"))]
 
     off, f_off, sent_off = session(isolation_quiet_lead_s=0.0)
     on, f_on, sent_on = session()

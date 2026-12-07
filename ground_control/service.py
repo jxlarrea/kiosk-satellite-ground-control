@@ -99,6 +99,9 @@ class GroundControl:
         self._isolator = None
         self._isolator_lock = threading.Lock()
         self.align = bool(saved.get("aligner", True))
+        self.tail_silence = bool(saved.get("tail_silence", True))
+        """Send a little silence after each command's last audio, for speech
+        to text that needs audio after the last word (``FollowConfig.tail_silence_s``)."""
         self.short_answers = bool(saved.get("short_answers", True))
         """Take a short reply to a question Home Assistant asked when it
         sounds like one of the people the kiosk answers (``FollowConfig.short_answers``)."""
@@ -177,6 +180,8 @@ class GroundControl:
                 "isolator_on_gpu": self._isolator.on_gpu if self._isolator is not None else None,
                 "aligner": self.align, "aligner_missing": self._aligner_missing(),
                 "short_answers": self.short_answers,
+                "tail_silence": self.tail_silence,
+                "tail_silence_s": self._tail_silence_s(),
                 "vision_models": dict(self.vision_keys),
                 "vision_defaults": self._vision_defaults(),
                 "vision_choices": {f: {k: VISION_MODELS[f][k].label for k in keys}
@@ -232,6 +237,8 @@ class GroundControl:
             self.align = out["aligner"] = bool(values["aligner"])
         if "short_answers" in values:
             self.short_answers = out["short_answers"] = bool(values["short_answers"])
+        if "tail_silence" in values:
+            self.tail_silence = out["tail_silence"] = bool(values["tail_silence"])
         if "face_threshold" in values:
             v = float(values["face_threshold"])
             if not 0.0 < v < 1.0:
@@ -260,6 +267,13 @@ class GroundControl:
                 out["vision_models"] = dict(keys)
                 self._switch_vision()
         self._save(**out)
+
+    @staticmethod
+    def _tail_silence_s() -> float:
+        """How much silence follows a command while the setting is on."""
+        from .follow import FollowConfig
+
+        return FollowConfig().tail_silence_s
 
     def _aligner_missing(self) -> str | None:
         """What finding the end of a wake word needs that this install doesn't
@@ -516,7 +530,7 @@ class GroundControl:
                 late = isinstance(engine, str) and engine.strip().lower() != "vswakeword"
 
         cfg = FollowConfig(policy=policy, people=people, short_answers=asked if self.short_answers else False,
-                           face=face)
+                           face=face, **({} if self.tail_silence else {"tail_silence_s": 0.0}))
         return Follow(cfg, self.model, self.active, self.vad, self.people,
                       anchor=anchor, speaker=speaker, isolator=self.isolator() if isolation else None,
                       wake_word_end=find, late_start=late)

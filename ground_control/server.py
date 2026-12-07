@@ -700,6 +700,9 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
             if session.lead_in_s:
                 # Silence at the start of the sent audio that isn't in what the kiosk sent.
                 record["lead_in_s"] = session.lead_in_s
+            if getattr(session, "tail_s", 0.0):
+                # Silence sent after each turn that isn't in the saved audio.
+                record["tail_s"] = session.tail_s
         if joins:
             await vm.run(vm.sessions.append, sid, record, session.raw_audio(), session.cleaned_audio())
         else:

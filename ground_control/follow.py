@@ -355,6 +355,16 @@ class FollowConfig:
     it"), so this much silence goes in front."""
     fade_in_s: float = 0.015
     """The first of the audio after that silence fades in, so the cut doesn't click."""
+    tail_silence_s: float = 0.3
+    """Silence sent after a turn's last audio. A turn ends at the last frame
+    of the user's voice and the kiosk closes the audio there. Some speech to
+    text needs a little audio after the last word to hear it whole: Google
+    Cloud's returned "was ist auf p" for "was ist auf Picknick" and the whole
+    word with silence after it. Of 24 commands it cut 13 short with none, 6
+    with 0.2 s and none from 0.3 s. It is digital silence and not the room
+    after the word, which can hold a TV. It isn't part of the session's sent
+    audio (``cleaned_audio``). 0 turns it off, as the service does when its
+    setting is off (``GroundControl.tail_silence``)."""
     wake_lead_s: float = 1.0
     """For a kiosk whose wake word engine starts the stream when it fires and
     not where the word ended (``Follow(late_start=True)``): the most of the
@@ -510,6 +520,8 @@ class Follow:
         """What looking for the end of the wake word found, once it has run."""
         self.lead_in_s = 0.0
         """Silence put in front of the command, at the start of the sent audio."""
+        self.tail_s = 0.0
+        """Silence sent after each turn's audio (``tail_silence_s``), once a turn got it."""
         if anchor is not None and len(anchor):
             self._take_anchor(anchor.astype(np.float32))
         if speaker and not self._identified:
@@ -1115,6 +1127,12 @@ class Follow:
             return
         if tentative:
             events[mark:mark] = [{"type": "turn_start", "t": round(self._turn_start / SR, 3), "turn": self.turns}, *waiting]
+        tail = int(self.cfg.tail_silence_s * SR)
+        if tail and self.released and not self._rejected:
+            # After the last word, for speech to text that needs audio past it. Not kept with the sent audio.
+            self.tail_s = self.cfg.tail_silence_s
+            events.append({"type": "audio", "t": round(self._last_user_end / SR, 3), "tail": True,
+                           "audio": np.zeros(tail, dtype=np.float32)})
         events.append({"type": "turn_end", "t": round(self._last_user_end / SR, 3), "turn": self.turns,
                        "speech_s": round(self._turn_user_s, 2)})
         if first and not early:
@@ -1767,6 +1785,7 @@ class Follow:
         for e in events:
             if (e["type"] == "audio" and out and out[-1]["type"] == "audio"
                     and not e.get("keepalive") and not out[-1].get("keepalive")
+                    and not e.get("tail") and not out[-1].get("tail")
                     and len(out[-1]["audio"]) + len(e["audio"]) <= MAX_AUDIO_EVENT):
                 out[-1] = {**out[-1], "audio": np.concatenate([out[-1]["audio"], e["audio"]])}
             else:
