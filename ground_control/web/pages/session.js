@@ -161,6 +161,7 @@ function kioskRows(record) {
 function steps(record) {
   // The end of the wake word first: the user's own first word can start right at it.
   const out = (record.timeline || []).filter((p) => p.kind === "wake_word").map((p) => wakeWordStep(p, record.wake?.wake_word));
+  out.push(...(record.timeline || []).filter((p) => p.kind === "wake_check").map((p) => wakeCheckStep(p, record.wake?.wake_word)));
   out.push(...signalSteps(record, record.stats?.audio_s || 0));
   out.push(...(record.followups || []).map((t) => ["Follow-up", "The assistant asked something and the user answered. This part is the answer.", t]));
   for (const e of record.events || []) {
@@ -185,7 +186,12 @@ function steps(record) {
     }
     if (e.type === "turn_start") out.push([e.turn > 1 ? `Turn ${e.turn}` : "The user started talking", "What they say goes to the assistant.", e.t]);
     if (e.type === "turn_end") out.push(["The user stopped", `${e.speech_s ?? 0} s of speech. The command ended here.`, e.t]);
-    if (e.type === "rejected") out.push(["Rejected", "This kiosk answers enrolled voices only.", e.t]);
+    if (e.type === "rejected" && e.reason === "wake_word") {
+      const ahead = (record.timeline || []).some((p) => p.kind === "wake_check" && p.ahead);
+      out.push(["False positive", ahead ? "The wake word wasn't said, so the kiosk started nothing: no chime and nothing on its screen."
+        : "The wake word wasn't said, so the session was stopped and nothing went to the assistant.", e.t]);
+    }
+    else if (e.type === "rejected") out.push(["Rejected", "This kiosk answers enrolled voices only.", e.t]);
     if (e.type === "end_of_speech" && e.reason === "silence") out.push(["Speaker stopped", "Silence after the speech.", e.t]);
   }
   for (const p of record.timeline || []) {
@@ -213,6 +219,25 @@ function wakeWordStep(p, word) {
   if (!p.t) return [title, `${name[0].toUpperCase()}${name.slice(1)} was over before the command's audio started. Nothing to leave out.`, 0];
   const how = p.rule === "pause" ? "The user paused after it." : "The command started right after it.";
   return [title, `The first ${Number(p.t).toFixed(2)} s was still ${name} and was left out. Finding it took ${p.ms} ms. ${how}`, p.t];
+}
+
+function wakeCheckStep(p, word) {
+  const name = word ? `"${word}"` : "The wake word";
+  // What the phoneme model heard against the wake word's own sounds. A fit of 0 is perfect.
+  const heard = p.heard ? ` Heard "${p.heard}" for "${p.phonemes}".` : "";
+  const fit = ` Fit ${p.gap}, where ${p.needs} or more passes.`;
+  const why = p.gap < p.needs ? ""
+    : p.sure < p.sure_needs ? ` The speech was too unclear (${p.sure}, needs ${p.sure_needs}).`
+    : p.last !== undefined && p.last < p.last_needs ? ` Its last sound wasn't heard (${p.last}, needs ${p.last_needs}).`
+    : p.weakest !== undefined && p.weakest < p.weakest_needs ? ` One of its sounds wasn't heard (${p.weakest}, needs ${p.weakest_needs}).` : "";
+  const voice = p.voice === undefined
+    ? (p.known_voice ? " The voice is someone enrolled, so the session went on." : "")
+    : p.known_voice ? ` The voice is close to someone enrolled (${p.voice}, needs ${p.voice_needs}), so the session went on.`
+      : ` The voice isn't close to anyone enrolled (${p.voice}, needs ${p.voice_needs}).`;
+  // Wait for wake word verification: the kiosk asked before it started the session.
+  const waited = p.ahead ? " The kiosk waited for this check." : "";
+  const verdict = p.known_voice ? `${name} wasn't clear.` : p.said ? `${name} was said.` : `${name} wasn't said.`;
+  return ["Wake Word Verifier", `${verdict}${heard}${fit}${why}${voice} ${p.ms} ms.${waited}`, 0];
 }
 
 function player(path, title, desc, length) {

@@ -30,7 +30,7 @@ from aiohttp import web
 _LOG = logging.getLogger(__name__)
 
 ACCESS = ("pending", "approved", "declined")
-KEPT = ("name", "model", "version", "enroll", "features", "access", "last_seen")
+KEPT = ("name", "model", "version", "enroll", "features", "access", "last_seen", "trust_enrolled")
 """What ``kiosks.json`` keeps of each kiosk."""
 
 
@@ -47,6 +47,10 @@ class Kiosk:
     """``approved`` on the Kiosks page, ``declined``, or ``pending`` until then."""
     features: dict[str, Any] = field(default_factory=dict)
     """The Voice Match settings the kiosk has on, as it last said."""
+    trust_enrolled: bool = False
+    """Trust enrolled voices, as set on the Kiosks page: a wake word in the
+    voice of someone enrolled passes the Wake Word Verifier whatever the
+    check says. It counts for a kiosk that doesn't say so itself."""
     connected: bool = False
     connected_at: float = 0.0
     last_seen: float = 0.0
@@ -81,6 +85,7 @@ class Hub:
                 k.enroll = v.get("enroll") is True
                 k.features = v.get("features") if isinstance(v.get("features"), dict) else {}
                 k.access = v.get("access") if v.get("access") in ACCESS else "pending"
+                k.trust_enrolled = v.get("trust_enrolled") is True
                 k.last_seen = float(v.get("last_seen") or 0.0)
                 self.kiosks[device_id] = k
 
@@ -127,6 +132,15 @@ class Hub:
             k.features = features
         self.save()
         self.publish({"type": "kiosk", **k.public()})
+
+    def set_trust_enrolled(self, device_id: str, on: bool) -> Kiosk | None:
+        k = self.kiosks.get(device_id)
+        if k is None:
+            return None
+        k.trust_enrolled = bool(on)
+        self.save()
+        self.publish({"type": "kiosk", **k.public()})
+        return k
 
     # ── access ────────────────────────────────────────────────────────────
 

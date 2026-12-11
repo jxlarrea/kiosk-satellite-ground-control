@@ -143,6 +143,22 @@ export async function render({ area } = {}) {
 
     const aligner = toggle(s.aligner && !s.aligner_missing, "Use Wake Word Aligner", (v) => save({ aligner: v }));
     if (s.aligner_missing) aligner.disabled = true;
+    const verifier = toggle(s.verifier && !s.verifier_missing, "Use Wake Word Verifier", (v) => save({ verifier: v }));
+    if (s.verifier_missing) verifier.disabled = true;
+    // Strictness: five steps from Lenient to Strict, saved when the slider is let go.
+    const STRICT = ["Lenient", "Fairly lenient", "Medium", "Fairly strict", "Strict"];
+    const strictNow = h("span", { class: "t", style: { minWidth: "96px", textAlign: "right" } }, STRICT[s.verifier_strictness - 1]);
+    const strictness = h("input", { class: "range", id: "vstrict", type: "range", min: "1", max: "5", step: "1", value: String(s.verifier_strictness),
+      "aria-valuetext": STRICT[s.verifier_strictness - 1] });
+    if (s.verifier_missing || !s.verifier) strictness.disabled = true;
+    strictness.addEventListener("input", () => {
+      strictNow.textContent = STRICT[Number(strictness.value) - 1];
+      strictness.setAttribute("aria-valuetext", strictNow.textContent);
+    });
+    strictness.addEventListener("change", () => save({ verifier_strictness: Number(strictness.value) }));
+    const verifierNote = s.verifier_missing === "model" ? "The Wake Word Verifier's model is not in this install."
+      : s.verifier_missing ? "The Wake Word Verifier needs espeak-ng, which is not installed. The Docker images and the Home Assistant app have it."
+      : "It works with any wake word and any wake word engine. The check runs 0.3 seconds after the wake word and takes about 20 ms on a fast x86 CPU, 60 ms on an Intel N100 and a quarter of a second on a Raspberry Pi 4. On a kiosk with Trust enrolled voices on, a wake word in the voice of someone enrolled always passes.";
     const alignerNote = s.aligner_missing === "model" ? "The Wake Word Aligner model is not in this install."
       : s.aligner_missing ? "The Wake Word Aligner needs espeak-ng, which is not installed. The Docker images and the Home Assistant app have it."
       : "It works with any wake word and any wake word engine. It doesn't delay the command.";
@@ -164,6 +180,13 @@ export async function render({ area } = {}) {
         row("Silence after the last word", `Sends ${s.tail_silence_s} seconds of silence after each command. Some speech to text, such as Google Cloud's, needs it to return the last word whole. It is plain silence and never the room after the word.`,
           toggle(s.tail_silence, "Silence after the last word", (v) => save({ tail_silence: v }))),
         hint("Turn Trimming on or off for each kiosk in Kiosk Satellite under Ground Control > Voice Match.")),
+
+      section("Wake Word Verifier", "Checks that the wake word was really said. When a kiosk wakes up to something else, like a voice on TV or a phrase that sounds like the wake word, the session is stopped before anything reaches the assistant."),
+      h("div", { class: "card" },
+        row("Use Wake Word Verifier", "For kiosks with Trimming and the Wake Word Verifier on in Kiosk Satellite.", verifier),
+        row("Strictness", "How close to the wake word a phrase has to sound. A stricter setting stops more phrases that only sound like the wake word and more real wake words said unclearly or over noise. The default is Lenient.",
+          h("div", { style: { display: "flex", alignItems: "center", gap: "12px", flex: "none" } }, strictness, strictNow), "vstrict"),
+        hint(verifierNote)),
 
       section("Wake Word Aligner", "The end of the wake word, such as the \"xa\" of \"Alexa\", is left out of the command."),
       h("div", { class: "card" },

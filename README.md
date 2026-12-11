@@ -57,6 +57,10 @@ Trimming doesn't simply end the command when someone else starts talking because
 
 https://github.com/user-attachments/assets/985faf93-9b86-48ce-bbda-41d91d0a1b49
 
+### Wake Word Verifier
+
+A wake word engine now and then wakes a kiosk up to speech that isn't its wake word, most often a voice on TV or a phrase that sounds like it. The Wake Word Verifier checks that the wake word was really said. If it wasn't, the session is stopped 0.3 seconds in and nothing reaches the assistant. It works with any wake word and any wake word engine. It needs Trimming and is on by default. See [Wake Word Verifier](docs/voice-match.md#wake-word-verifier).
+
 ### Wake Word Aligner
 
 If **Talk right after the wake word** is on in Kiosk Satellite, the command's audio starts the moment the wake word is recognized. That happens before the word is over. The end of the wake word then reaches the assistant in front of the command. For example, the "xa" of "Alexa" turns "what time is it" into "So what time is it".
@@ -115,6 +119,7 @@ These tables show how much latency each feature adds to a 5-second command.
 | Recognition | 0.11 s | 0.02 s | 0.27 s | 0.04 s | 0.02 s |
 | Trimming | <0.01 s | <0.01 s | 0.14 s | 0.02 s | 0.01 s |
 | Wake Word Aligner | 0.05 s | 0.02 s | 0.02 s | <0.01 s | 0.01 s |
+| Wake Word Verifier | 0.27 s | 0.06 s | 0.06 s | 0.02 s | 0.03 s |
 | Isolation | Too slow | Needs Accurate | 2.68 s | 0.57 s | 0.37 s |
 | **All features** | **<0.01 s** (no Isolation) | **<0.01 s** (no Isolation) | **2.82 s** | **0.59 s** | **0.38 s** |
 
@@ -128,10 +133,11 @@ These numbers use the CPU image with Ground Control's default threads. That is 2
 | Recognition | 0.02 s | 0.01 s | 0.01 s |
 | Trimming | 0.01 s | <0.01 s | <0.01 s |
 | Wake Word Aligner | 0.01 s | <0.01 s | 0.01 s |
+| Wake Word Verifier | 0.02 s | 0.02 s | 0.02 s |
 | Isolation | 0.12 s | 0.06 s | 0.06 s |
 | **All features** | **0.13 s** | **0.07 s** | **0.07 s** |
 
-These numbers use the CUDA image with CUDA 12 on the RTX 3050 and the RTX 4000 and CUDA 13 on the GB10. Isolation's time depends on the GPU's compute, so a GPU with about half the compute takes about twice as long. `KEEP_GPU_MEMORY` is on for the GB10. It keeps Isolation's GPU memory between commands (see [GPU Memory](docs/installation.md#gpu-memory)). Without it, Isolation takes 0.09 s there. The Wake Word Aligner runs on the machine's CPU even in the CUDA image.
+These numbers use the CUDA image with CUDA 12 on the RTX 3050 and the RTX 4000 and CUDA 13 on the GB10. Isolation's time depends on the GPU's compute, so a GPU with about half the compute takes about twice as long. `KEEP_GPU_MEMORY` is on for the GB10. It keeps Isolation's GPU memory between commands (see [GPU Memory](docs/installation.md#gpu-memory)). Without it, Isolation takes 0.09 s there. The Wake Word Verifier and the Wake Word Aligner run on the machine's CPU even in the CUDA image.
 
 #### GPU Memory
 
@@ -152,6 +158,7 @@ Each test sends a 5 s command between stretches of TV through Ground Control's o
 
 - **Recognition** is the time to check a voice. It runs while the user talks and holds nothing up. If the wake word is clear, the speaker is known before the user says anything.
 - **Trimming** is the time to decide the command is over once the user stops. The command ends there no matter what the TV is doing.
+- **Wake Word Verifier** is the time to check that the wake word was said. It runs once 0.3 seconds into the command while the command's first audio is still held for the voice check. It adds nothing at the end of the command.
 - **Wake Word Aligner** is the time to find where the wake word ends. It runs once about a second into the command while the command's first audio is still held for the voice check. It adds nothing at the end of the command.
 - **Isolation** runs once the command ends. On a CPU it uses a version of the model made for the CPU (LSTMs in 8 bits). That version is twice as fast and gives nearly identical results.
 - **All features** is the delay at the end of each command from Trimming and then Isolation.
@@ -341,7 +348,7 @@ Run the CPU command above in Docker Desktop or OrbStack. Docker on a Mac can't u
 - [Installation](docs/installation.md): the Home Assistant app, Docker on a CPU, an NVIDIA GPU or an Intel GPU, options and updating.
 - [Kiosks](docs/kiosks.md): connecting and approving kiosks, kiosks on another network and each kiosk's page.
 - [People](docs/people.md): adding people, enrollment and personal commands.
-- [Voice Match](docs/voice-match.md): Recognition, Trimming, the Wake Word Aligner, Isolation and the speaker models.
+- [Voice Match](docs/voice-match.md): Recognition, Trimming, the Wake Word Verifier, the Wake Word Aligner, Isolation and the speaker models.
 - [Vision Match](docs/vision-match.md): Face Detection, Hand Gestures, Face Recognition and the vision models.
 - [Backup and moving](docs/backup.md): backing up the data and moving it to another machine for the app and Docker.
 - [Sessions](docs/sessions.md): what each voice command did, its audio and how to download it for an issue.
@@ -356,7 +363,7 @@ Thank you to everyone who supports my work through [Buy Me a Coffee](https://buy
 
 Free for personal, non-commercial use under [CC BY-NC-ND 4.0](LICENSE). Commercial use and redistribution of modified builds are not permitted.
 
-Each model's license is in `models/` in a file named after the model. ReDimNet2 by Palabra.ai and Silero VAD by the Silero Team keep their MIT licenses.
+Each model's license is in `models/` in a file named after the model. ReDimNet2 by Palabra.ai and Silero VAD by the Silero Team keep their MIT licenses. ZIPA small by Jian Zhu, Farhan Samir, Eleanor Chodroff and David R. Mortensen, the Wake Word Verifier's phoneme model, keeps its CC BY 4.0 license.
 
 The Voice Isolator models and the Wake Word Aligner model are not under CC BY-NC-ND 4.0. They have their own licenses: the [Voice Isolator license](models/voice_isolator.LICENSE.md) and the [Wake Word Aligner license](models/wake_word_aligner.LICENSE.md). They may only be used as part of Ground Control with Kiosk Satellite. They may not be redistributed alone or with other software. They may not be converted, modified or used to train other models.
 

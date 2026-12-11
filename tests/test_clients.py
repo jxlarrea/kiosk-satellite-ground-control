@@ -139,6 +139,17 @@ def test_access_and_features_are_kept(tmp_path):
     assert again.issue_ticket("missing") is None
 
 
+def test_trust_enrolled_voices_is_kept_for_each_kiosk(tmp_path):
+    hub = Hub(tmp_path / "kiosks.json")
+    hub.approve_known([{"device_id": "a", "device_name": "Kitchen", "started": 5.0},
+                       {"device_id": "b", "device_name": "Office", "started": 6.0}])
+    # Off until it is turned on for a kiosk.
+    assert hub.kiosks["a"].trust_enrolled is False and hub.kiosks["a"].public()["trust_enrolled"] is False
+    assert hub.set_trust_enrolled("a", True).trust_enrolled is True and hub.set_trust_enrolled("missing", True) is None
+    again = Hub(tmp_path / "kiosks.json")
+    assert again.kiosks["a"].trust_enrolled is True and again.kiosks["b"].trust_enrolled is False
+
+
 def test_kiosks_that_sent_sessions_are_approved_on_the_first_start(cfg):
     vm = GroundControl(cfg)
     vm.sessions.save({"device_id": "kitchen", "mode": "live", "started": time.time(), "events": []})

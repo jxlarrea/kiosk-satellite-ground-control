@@ -309,9 +309,12 @@ def stream_start(anchor: np.ndarray, head: np.ndarray, most_s: float = 1.0, leas
     The kiosk's wake clip runs a little past the moment the stream starts, up
     to 0.4 s, so its end and the stream's start are the same audio, sample for
     sample. That is how the two are lined up. With nothing in common, the
-    stream starts where the anchor ends."""
-    most = min(len(anchor), len(head), int(most_s * SR))
-    if most < least:
+    stream starts where the anchor ends.
+
+    ``head`` can be shorter than what the two have in common: the Wake Word
+    Verifier runs with 0.3 s of the stream. All of it is then in the anchor."""
+    most = min(len(anchor), int(most_s * SR))
+    if min(most, len(head)) < least:
         return len(anchor)
     probe = min(16, least)
     region = anchor[len(anchor) - most:]
@@ -321,7 +324,8 @@ def stream_start(anchor: np.ndarray, head: np.ndarray, most_s: float = 1.0, leas
         k = most - int(i)
         if k < least:
             break
-        if np.array_equal(region[i:], head[:k]):
+        n = min(k, len(head))
+        if np.array_equal(region[i:i + n], head[:n]):
             return len(anchor) - k
     return len(anchor)
 

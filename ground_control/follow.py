@@ -29,7 +29,8 @@ goes out at ``turn_end``, cleaned of the voices under the user's words. The
 isolator runs once over the turn's continuous audio, the way it was trained,
 and the released stretches are cut from its output.
 - ``rejected``: the device only takes enrolled voices and this isn't one.
-  Nothing more is released.
+  Nothing more is released. With ``reason`` ``wake_word``, the wake word
+  wasn't said (the Wake Word Verifier).
 - ``stats``: from ``finish``.
 
 With "Talk right after the wake word" on, the kiosk's stream starts the
@@ -37,6 +38,13 @@ moment the wake word engine fires, before the word is over, so its end would
 go to the backend in front of the command ("xa turn on the lights"). When
 the kiosk says so, the end of the wake word is found (``aligner``) and the
 user's speech only counts from there.
+
+The Wake Word Verifier (``wake_word_check``) runs once 0.3 s of the stream is
+in. An engine now and then fires on speech that isn't its wake word: a voice
+on TV or a phrase that sounds like it. When the word doesn't fit what the
+kiosk heard, the session is rejected before anything is released. On a kiosk
+with Trust enrolled voices on, a wake word in the voice of someone enrolled
+is never rejected this way.
 """
 
 from __future__ import annotations
@@ -339,6 +347,19 @@ class FollowConfig:
     much of the stream is in: the end of the word and the start of the
     command are in it. It costs no time, since a frame is only decided once
     the voice check centered on it is in, which is later than this."""
+    wake_check_trusts_known: bool = False
+    """Trust enrolled voices: a wake word in the voice of someone enrolled
+    passes the Wake Word Verifier whatever the check says. The wake clip
+    named them or the wake word's own stretch of audio is close enough to
+    one of their voiceprints (``SpeakerModel.wake_threshold``). A wake word
+    said over a loud TV is the hardest for the phoneme model, and this keeps
+    more of them: 355 of 357 real wake words against 349. It is off unless a
+    kiosk turns it on, since a phrase that only sounds like the wake word
+    passes too when someone enrolled says it."""
+    wake_check_wait_s: float = 0.3
+    """The Wake Word Verifier runs once this much of the stream is in
+    (``verifier.AFTER_S``). Nothing is released before it has: a frame is
+    only decided once the voice check centered on it is in, which is later."""
     wake_tail_s: float = 0.2
     """Speech that runs on from the wake word and stops within this of its
     end is still the wake word: the voice detector holds on for a few frames
@@ -387,7 +408,10 @@ class Follow:
                  vad: VadModel, people: People, anchor: np.ndarray | None = None,
                  speaker: str | None = None, isolator=None,
                  wake_word_end: Callable[[np.ndarray, np.ndarray], Any] | None = None,
-                 late_start: bool = False) -> None:
+                 late_start: bool = False,
+                 wake_word_check: Callable[[np.ndarray, np.ndarray], Any] | None = None,
+                 wake_checked: dict[str, Any] | None = None,
+                 wake_stretch: np.ndarray | None = None) -> None:
         """``wake_word_end``: finds the end of the wake word from the anchor
         and the start of the stream (``Aligner.find``), for a kiosk with "Talk
         right after the wake word" on. Without it nothing is looked for.
@@ -396,7 +420,17 @@ class Follow:
         fires and not where the word ended, so the start of a command said in
         one breath is in the anchor and not in the stream. It then goes in
         front of the stream (``_with_command_start``). Only with
-        ``wake_word_end``, which says where the command begins in the anchor."""
+        ``wake_word_end``, which says where the command begins in the anchor.
+
+        ``wake_word_check``: says whether the wake word was said, from the
+        same two (``Verifier.check``). Without it every wake word is taken as said.
+
+        ``wake_checked``: what the Wake Word Verifier found when the kiosk
+        asked before it started the session (Wait for wake word
+        verification), with ``wake_stretch``, the audio of the wake word's
+        own stretch. The wake word isn't checked again. One that wasn't said,
+        in a voice nobody enrolled has, makes this the record of a false
+        positive: rejected from the start."""
         self.cfg = cfg
         self.isolator = isolator
         """Isolation's model (the Voice Isolator), or None. It needs the Accurate model's voiceprints."""
@@ -515,6 +549,13 @@ class Follow:
         """How much audio from the anchor is in front of the stream, in samples: the start of a command that began before the stream did."""
         self._head_held: list[np.ndarray] | None = [] if late_start and self._find_end is not None else None
         """The stream's first audio, kept back until the end of the wake word has been looked for."""
+        self._check_wake = wake_word_check if anchor is not None and len(anchor) else None
+        """Set until the Wake Word Verifier has run."""
+        self._check_heard: list[np.ndarray] = []
+        """The stream's first audio as it came in, until the Wake Word Verifier has run."""
+        self.wake_check: dict[str, Any] | None = None
+        """What the Wake Word Verifier found, once it has run."""
+        self._false_positive = False
         self._lead_in_due = False
         self.wake_word: dict[str, Any] | None = None
         """What looking for the end of the wake word found, once it has run."""
@@ -524,6 +565,10 @@ class Follow:
         """Silence sent after each turn's audio (``tail_silence_s``), once a turn got it."""
         if anchor is not None and len(anchor):
             self._take_anchor(anchor.astype(np.float32))
+        if wake_checked:
+            self._check_wake = None
+            if not self._rejected:
+                self._take_wake_check(dict(wake_checked), wake_stretch, 0)
         if speaker and not self._identified:
             self._take_speaker(speaker)
         if self._ref is None and len(self._house_rows):
@@ -633,6 +678,11 @@ class Follow:
 
     def feed(self, audio: np.ndarray) -> list[dict[str, Any]]:
         audio = audio.astype(np.float32)
+        if self._check_wake is not None:
+            self._check_wake_word(audio)
+        if self._head_held is not None and self._rejected:
+            # Nothing of it goes out: the look for the end of the wake word isn't needed.
+            audio, self._head_held = np.concatenate([*self._head_held, audio]), None
         if self._head_held is not None:
             audio = self._with_command_start(audio, final=False)
             if audio is None:
@@ -694,8 +744,8 @@ class Follow:
             self._identify_heard(events, self.n, final=True)
         if self.in_turn:
             self._end_turn(events)
-        end = ("rejected" if self._rejected else "other_voice" if self.dropped_s > 0
-               else "silence" if self.turns else None)
+        end = ("false_positive" if self._false_positive else "rejected" if self._rejected
+               else "other_voice" if self.dropped_s > 0 else "silence" if self.turns else None)
         events.append({
             "type": "stats",
             "mode": "follow",
@@ -714,6 +764,7 @@ class Follow:
             **({"kept_out": self.kept_out} if self.kept_out else {}),
             **({"left_out": self.left_out} if self.left_out else {}),
             **({"wake_word_s": round(self._wake_end / SR, 2)} if self.wake_word and self.wake_word["found"] else {}),
+            **({"wake_word_said": self.wake_check["said"]} if self.wake_check else {}),
             "wall_ms": round((time.monotonic() - self._started) * 1000),
             "model": self.model.key,
         })
@@ -732,6 +783,52 @@ class Follow:
             self._check_embs = {c: e for c, e in self._check_embs.items() if c >= keep_from - self._win}
 
     # ── the end of the wake word ──────────────────────────────────────────
+
+    def _check_wake_word(self, audio: np.ndarray) -> None:
+        """The Wake Word Verifier, once enough of the stream is in: was the
+        wake word said at all? When it wasn't, the session is rejected and
+        nothing is released. ``audio``: the stream's newest audio, as it came in."""
+        self._check_heard.append(audio)
+        wait = int(self.cfg.wake_check_wait_s * SR)
+        if sum(len(a) for a in self._check_heard) < wait:
+            return
+        check, self._check_wake = self._check_wake, None
+        head, self._check_heard = np.concatenate(self._check_heard)[:wait], []
+        if self._rejected:
+            return
+        t0 = time.process_time()
+        try:
+            found = check(self.anchor_audio, head)
+        except Exception:  # noqa: BLE001 - the command goes on as it would have without this
+            _LOG.exception("checking the wake word failed")
+            return
+        if found is not None:
+            self._take_wake_check({"said": bool(found.said), "gap": found.gap, "needs": found.needs, "sure": found.sure,
+                                   "sure_needs": found.sure_needs, "last": found.last, "last_needs": found.last_needs,
+                                   "weakest": found.weakest, "weakest_needs": found.weakest_needs,
+                                   "phonemes": found.phonemes, "heard": found.heard, "ms": found.ms},
+                                  found.stretch, wait)
+        self._cpu += time.process_time() - t0
+
+    def _take_wake_check(self, found: dict[str, Any], stretch: np.ndarray | None, at: int) -> None:
+        """What the Wake Word Verifier found, in the session or before it
+        started. ``stretch``: the audio of the wake word's own stretch."""
+        if not found.get("said") and self.cfg.wake_check_trusts_known:
+            # The wake word in the voice of someone enrolled, on a kiosk that
+            # trusts enrolled voices: they called it, however the word came out.
+            voice = None
+            if not self._identified and stretch is not None and len(self._ids):
+                voice = float(np.max(self._rows @ self.embedder.embed(stretch.astype(np.float32))))
+                found = {**found, "voice": round(voice, 3), "voice_needs": self.model.wake_threshold}
+            if self._identified or (voice is not None and voice >= self.model.wake_threshold):
+                found = {**found, "said": True, "known_voice": True}
+        self.wake_check = found
+        self.timeline.append({"t": 0.0, "kind": "wake_check", **found})
+        if found.get("said"):
+            return
+        self._false_positive = True
+        self._find_end = None
+        self._reject(self._pending_events, at, None, reason="wake_word")
 
     def _find_wake_word_end(self) -> None:
         """Looks for the end of the wake word in the anchor and the start of
@@ -1754,10 +1851,10 @@ class Follow:
     def _allowed(self, person_id: str) -> bool:
         return self.cfg.policy != "people" or person_id in self.cfg.people
 
-    def _reject(self, events: list[dict[str, Any]], at: int, score: float | None) -> None:
+    def _reject(self, events: list[dict[str, Any]], at: int, score: float | None, reason: str | None = None) -> None:
         self._rejected = True
         events.append({"type": "rejected", "t": round(at / SR, 3),
-                       "score": None if score is None else round(score, 3)})
+                       "score": None if score is None else round(score, 3), **({"reason": reason} if reason else {})})
 
     def _set_speaker(self, person_id: str | None, score: float | None, by: str | None,
                      events: list[dict[str, Any]], at: int, line: float | None = None) -> None:

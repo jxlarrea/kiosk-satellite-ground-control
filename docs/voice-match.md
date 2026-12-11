@@ -6,6 +6,7 @@ Voice Match is Ground Control's first set of features. It recognizes who is spea
 
 - **Recognition:** identifies who is speaking using the voiceprints of the people enrolled.
 - **Trimming:** a TV or another person before, between and after the user's words is cut out of the command. The command ends when the user stops.
+- **Wake Word Verifier:** checks that the wake word was really said and stops the session when the kiosk woke up to something else.
 - **Wake Word Aligner:** the end of the wake word is left out of the command when the kiosk has **Talk right after the wake word** on.
 - **Isolation:** other voices talking over the user's words are removed too.
 
@@ -20,6 +21,9 @@ Turn the features on for each kiosk in Kiosk Satellite under **Settings > Ground
 | Enable Voice Match | Turns on Recognition, which identifies who is talking. |
 | Answer and People | **Chosen people** makes the kiosk answer only the people picked under **People** and drop a command from anyone else. |
 | Enable Trimming | Sends everything the microphone picks up to Ground Control and passes on only the user's speech. |
+| Enable Wake Word Verifier | Stops the session when the kiosk woke up to something that wasn't its wake word. Needs **Use Wake Word Verifier** on in Ground Control. |
+| Trust enrolled voices | A wake word in the voice of someone enrolled always passes the Wake Word Verifier. Off by default. |
+| Wait for wake word verification | Plays the chime and shows the voice session only after the wake word is verified. Off by default. |
 | Enable Wake Word Aligner | Leaves the end of the wake word out of the command. Needs **Use Wake Word Aligner** on in Ground Control. |
 | Enable Isolation | Removes other voices under the user's words too. Needs **Use Isolation** on in Ground Control. |
 
@@ -97,6 +101,44 @@ After a turn, a voice has to sound clearly like the user to start another turn i
 
 The **Other voice threshold** sets when someone else counts as talking. Two checks in a row under it mean another voice.
 
+## Wake Word Verifier
+
+A wake word engine now and then wakes a kiosk up to speech that isn't its wake word. Most often it is a voice on TV or a phrase that sounds like the wake word, like "Hey Charles" for "Hey Jarvis". The Wake Word Verifier checks that the wake word was really said. If it wasn't, the session is stopped and nothing reaches the assistant.
+
+- **It runs 0.3 seconds after the kiosk wakes up.** A wake word engine recognizes the word before it is over, so the check waits for the end of the word. It listens to the wake word the kiosk sends and to the 0.3 seconds after it.
+- **It works with every wake word and every wake word engine.** Only the wake word's text is needed. It is pronounced in American and British English and in the kiosk's language, so a custom wake word works too. Nothing has to be made or trained for a wake word.
+- **Trust enrolled voices lets a wake word in the voice of someone enrolled always pass,** however unclear it was. More wake words said over a loud TV are kept that way. A phrase that only sounds like the wake word passes too when someone enrolled says it, so it is off by default. Turn it on for a kiosk in Kiosk Satellite or on the kiosk's page under **Kiosks** in Ground Control.
+- **Strictness sets how close a phrase has to sound.** It goes from Lenient to Strict in five steps under **Settings > Voice Match**. A stricter setting stops more phrases that only sound like the wake word. It also stops more real wake words said unclearly or over noise.
+- **It doesn't delay anything.** The check takes about 20 ms on a fast x86 CPU, 60 ms on an Intel N100 and a quarter of a second on a Raspberry Pi 4. The wake sound has already played and the command's first audio is still held for its voice check. To hold the wake sound until the check is done, see [Wait for Wake Word Verification](#wait-for-wake-word-verification).
+- **If the check can't run, the session goes on** as it did before.
+- **The kiosk stops listening without a sound** when a session is stopped. A Kiosk Satellite from before the Wake Word Verifier follows its **Voice not chosen** setting instead, which is quiet by default.
+
+It doesn't stop a TV that says the wake word itself. Set the kiosk to answer **Chosen people** for that, so a voice nobody enrolled is dropped. A phrase that sounds the same as the wake word also passes, like "Alexis" for "Alexa". So does a name that starts with it, like "Alexander". Short wake words of one word have the most of those.
+
+In our tests on kiosks with "Hey Jarvis" and "Ok Nova", 9 of 357 real wake words were stopped. 103 of them were said over a video. With Trust enrolled voices on, 2 were stopped. All 14 sessions where a kiosk had woken up to a TV with no wake word in it were stopped. Of 606 spoken phrases that sound like "Hey Jarvis" and woke a kiosk up with microWakeWord, 16 passed at Lenient and 4 at Strict. At Strict, 30 of the 357 real wake words were stopped.
+
+It was also measured on public recordings of "Okay Nabu" from the Wake Word Collective, cut where microWakeWord woke up: 93.6% of 1,496 wake words from English speakers were kept, 94.8% of 1,578 from German speakers and 97.2% of 1,522 from French speakers. Of 934 spoken phrases that sound like "Okay Nabu" and woke a kiosk up, 112 passed. On 49 hours of German and French speech, microWakeWord woke up 60 times and none passed.
+
+The Wake Word Verifier needs:
+
+1. **Use Wake Word Verifier** is on in Ground Control under **Settings > Voice Match**. It is on by default.
+2. **Enable Trimming** and **Enable Wake Word Verifier** on in Kiosk Satellite on each kiosk that uses it. Both are on by default.
+3. A Kiosk Satellite without its own Wake Word Verifier switch is checked whenever it is on in Ground Control.
+
+A session stopped this way shows as **False positive** on the Sessions page. Its page shows the check under **Steps**.
+
+### Wait for Wake Word Verification
+
+A kiosk starts the session the moment it wakes up, so a false positive still plays the wake sound and shows the voice overlay for a moment before it is stopped. With **Wait for wake word verification** on in Kiosk Satellite, the wake word goes to Ground Control first and the session starts only when it was said. A false positive then plays no sound and shows nothing on the screen.
+
+- **It can add a small delay before the voice session starts.** The kiosk waits for the 0.3 seconds the check listens to after the wake word and then for the answer. The answer takes about 20 ms on a fast x86 CPU, 60 ms on an Intel N100 and a quarter of a second on a Raspberry Pi 4.
+- **What is said during the wait is kept.** With **Talk right after the wake word** on, the command still starts right after the wake word.
+- **Without an answer within 0.3 seconds the session starts** and the wake word is checked in the session instead.
+- **A false positive is still saved** as a session of its own, with the wake word as the kiosk heard it.
+- **A wake word that was said isn't checked again** in its session. The session's page says the kiosk waited for the check.
+
+It is off by default. It needs a Kiosk Satellite with the **Wait for wake word verification** setting and **Enable Wake Word Verifier** on.
+
 ## Wake Word Aligner
 
 With **Talk right after the wake word** on in Kiosk Satellite, the command's audio starts the moment the wake word is recognized. A wake word engine recognizes the word before it is over, so its end can reach the assistant in front of the command. The "xa" of "Alexa" turns "what time is it" into "So what time is it".
@@ -121,7 +163,7 @@ Even in the CUDA image it always runs on the CPU:
 The Wake Word Aligner needs:
 
 1. **Use Wake Word Aligner** is on in Ground Control under **Settings > Voice Match**. It is on by default.
-2. **Enable Trimming**, **Talk right after the wake word** and **Enable Wake Word Aligner** on in Kiosk Satellite on each kiosk that uses it. Enable Wake Word Aligner is on by default, and a Kiosk Satellite from before that switch has it on.
+2. **Enable Trimming**, **Talk right after the wake word** and **Enable Wake Word Aligner** on in Kiosk Satellite on each kiosk that uses it.
 3. Kiosk Satellite 2026.11.30 or later.
 
 A session's page shows where the wake word ended under **Steps**.
@@ -189,6 +231,9 @@ Ground Control picks Accurate on an NVIDIA GPU, an Apple M-series chip or an x86
 | **Trimming** | | |
 | Other voice threshold | 0.29 Accurate, 0.26 Light | Two checks in a row under this score mean someone else is talking. |
 | Silence after the last word | on | Sends 0.3 seconds of silence after each command. Some speech to text, such as Google Cloud's, needs it to return the last word whole. |
+| **Wake Word Verifier** | | |
+| Use Wake Word Verifier | on | Checks that the wake word was really said on kiosks with Trimming and the Wake Word Verifier on in Kiosk Satellite and stops the session when it wasn't. See [Wake Word Verifier](#wake-word-verifier). |
+| Strictness | Lenient | How close to the wake word a phrase has to sound, from Lenient to Strict in five steps. |
 | **Wake Word Aligner** | | |
 | Use Wake Word Aligner | on | Leaves the end of the wake word out of the command on kiosks with Trimming and **Talk right after the wake word** on in Kiosk Satellite. See [Wake Word Aligner](#wake-word-aligner). |
 | **Isolation** | | |

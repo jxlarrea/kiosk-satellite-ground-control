@@ -143,6 +143,8 @@ input.fld { height: auto; padding: 12px 14px; line-height: 20px; }
 .fld[aria-invalid="true"] { box-shadow: inset 0 0 0 2px var(--error); }
 select.fld { appearance: none; -webkit-appearance: none; padding: 0 44px 0 14px; background-image: var(--chev); background-repeat: no-repeat; background-position: right 14px center; background-size: 18px 18px; cursor: pointer; text-overflow: ellipsis; }
 .fld.num { width: 96px; text-align: right; }
+.range { width: 160px; accent-color: var(--primary); cursor: pointer; }
+.range:disabled { cursor: default; opacity: .5; }
 .fld.wide { flex: 1 1 220px; max-width: 320px; }
 .sw { width: 52px; height: 32px; border-radius: 16px; flex: none; position: relative; border: 2px solid var(--outline); background: var(--s2); cursor: pointer; padding: 0; }
 .sw span { position: absolute; width: 16px; height: 16px; border-radius: 50%; background: var(--outline); top: 6px; left: 6px; transition: all .15s; }
@@ -159,10 +161,10 @@ select.fld { appearance: none; -webkit-appearance: none; padding: 0 44px 0 14px;
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 12px 20px; border-radius: 12px; font-size: 14px; z-index: 20; max-width: calc(100% - 32px); }
 
 /* Overview */
-.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .stat { padding: 18px 20px; }
 .stat + .stat { border-left: 1px solid var(--border); }
-@media (max-width: 640px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .stat:nth-child(3) { border-left: 0; } .stat:nth-child(n+3) { border-top: 1px solid var(--border); } }
+@media (max-width: 640px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .stat:nth-child(odd) { border-left: 0; } .stat:nth-child(n+3) { border-top: 1px solid var(--border); } }
 .statnum { font-size: 28px; font-weight: 600; line-height: 1.1; }
 .lbl { font-size: 13px; color: var(--muted); margin-top: 4px; line-height: 1.35; }
 

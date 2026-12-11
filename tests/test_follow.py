@@ -943,6 +943,202 @@ def test_a_stream_over_before_the_look_for_the_wake_word_goes_through_as_it_came
     assert np.array_equal(f.raw_audio(), stream) and of(events, "stats")[0]["turns"] == 0
 
 
+# ── the Wake Word Verifier ────────────────────────────────────────────────
+
+def checked(said: bool, seen: list | None = None, stretch: np.ndarray | None = None):
+    """Stands in for ``Verifier.check``: the answer, and what it was given."""
+    from ground_control.verifier import WakeWordCheck
+
+    def check(anchor, head):
+        if seen is not None:
+            seen.append((len(anchor), len(head)))
+        return WakeWordCheck(said=said, gap=-0.4 if said else -3.1, needs=-1.0, sure=-0.3 if said else -2.0, last=-0.2, weakest=-0.5,
+                             phonemes="heɪdʒɑvɪs", ms=3, stretch=stretch)
+    return check
+
+
+def follow_with(people, embedder, vad, script: Script, anchor, check, **kw):
+    f = Follow(FollowConfig(**kw), ACCURATE, embedder, vad, people, anchor=anchor, wake_word_check=check)
+    events = []
+    for c in chunks(script.audio):
+        events += f.feed(c)
+    events += f.finish()
+    return events, f
+
+
+def test_a_wake_word_that_wasnt_said_stops_the_session(household, speakers, voice, vad, embedder):
+    people, _, _ = household
+    tv = held_out(speakers[2])
+    s = Script().add("tv", tv[2 * SR:6 * SR]).add("quiet", silence(1.5))
+    seen: list = []
+    events, f = follow_with(people, embedder, vad, s, anchor_of(tv), checked(False, seen))
+    # Asked once, with the wake clip and the first 0.3 s of the stream.
+    assert seen == [(len(anchor_of(tv)), int(0.3 * SR))]
+    rejected = of(events, "rejected")
+    assert len(rejected) == 1 and rejected[0]["reason"] == "wake_word" and rejected[0]["t"] <= 0.4
+    # Nothing reached the assistant, before or after.
+    assert not of(events, "audio") and not f.released
+    stats = of(events, "stats")[0]
+    assert stats["end"] == "false_positive" and stats["rejected"] and stats["wake_word_said"] is False
+    assert [p for p in f.timeline if p["kind"] == "wake_check"][0]["gap"] == -3.1
+
+
+def test_a_wake_word_that_was_said_goes_on(household, speakers, voice, vad, embedder):
+    people, _, _ = household
+    guest = held_out(speakers[2])
+    s = Script().add("user", guest[2 * SR:5 * SR]).add("quiet", silence(1.5))
+    events, f = follow_with(people, embedder, vad, s, anchor_of(guest), checked(True))
+    assert not of(events, "rejected") and f.released
+    stats = of(events, "stats")[0]
+    assert stats["wake_word_said"] is True and stats["end"] != "false_positive"
+
+
+def test_a_wake_word_in_an_enrolled_voice_is_never_stopped_where_enrolled_voices_are_trusted(
+        household, speakers, voice, vad, embedder):
+    people, ana, _ = household
+    user = held_out(speakers[0])
+    s = Script().add("user", user[2 * SR:5 * SR]).add("quiet", silence(1.5))
+    events, f = follow_with(people, embedder, vad, s, anchor_of(user), checked(False), wake_check_trusts_known=True)
+    # The wake clip named Ana, so a wake word that came out unclear is still hers.
+    assert of(events, "speaker")[0]["by"] == "wake_word" and of(events, "speaker")[0]["id"] == ana.id
+    assert not of(events, "rejected") and f.released
+    check = [p for p in f.timeline if p["kind"] == "wake_check"][0]
+    assert check["said"] and check["known_voice"] and of(events, "stats")[0]["wake_word_said"] is True
+
+
+def test_enrolled_voices_are_checked_too_by_default(household, speakers, voice, vad, embedder):
+    """Trust enrolled voices is off unless the kiosk turns it on: a phrase
+    that only sounds like the wake word is stopped whoever says it."""
+    people, ana, _ = household
+    user = held_out(speakers[0])
+    s = Script().add("user", user[2 * SR:5 * SR]).add("quiet", silence(1.5))
+    events, f = follow_with(people, embedder, vad, s, anchor_of(user), checked(False))
+    assert of(events, "speaker")[0]["id"] == ana.id
+    rejected = of(events, "rejected")
+    assert len(rejected) == 1 and rejected[0]["reason"] == "wake_word" and not f.released
+    assert of(events, "stats")[0]["end"] == "false_positive"
+    assert "known_voice" not in [p for p in f.timeline if p["kind"] == "wake_check"][0]
+
+
+def test_a_wake_word_close_to_an_enrolled_voice_is_kept(household, speakers, voice, vad, embedder):
+    """A wake word said over a TV: the wake clip as a whole names nobody and
+    the word's sounds aren't clear, but its own stretch of audio is close
+    enough to someone enrolled."""
+    people, _, _ = household
+    tv, user = held_out(speakers[2]), held_out(speakers[0])
+    s = Script().add("tv", tv[2 * SR:5 * SR]).add("quiet", silence(1.5))
+    events, f = follow_with(people, embedder, vad, s, anchor_of(tv), checked(False, stretch=user[6 * SR:7 * SR]),
+                            wake_check_trusts_known=True)
+    assert not of(events, "rejected") and of(events, "stats")[0]["end"] != "false_positive"
+    check = [p for p in f.timeline if p["kind"] == "wake_check"][0]
+    assert check["said"] and check["known_voice"] and check["voice"] >= check["voice_needs"] == ACCURATE.wake_threshold
+    # Nobody is named by it: who the user is still comes from the voice check.
+    assert not [e for e in of(events, "speaker") if e["by"] == "wake_word"]
+
+
+def test_a_wake_word_in_a_voice_nobody_enrolled_has_is_stopped(household, speakers, voice, vad, embedder):
+    people, _, _ = household
+    tv = held_out(speakers[2])
+    s = Script().add("tv", tv[2 * SR:6 * SR]).add("quiet", silence(1.5))
+    events, f = follow_with(people, embedder, vad, s, anchor_of(tv), checked(False, stretch=tv[11 * SR:12 * SR]),
+                            wake_check_trusts_known=True)
+    assert of(events, "rejected")[0]["reason"] == "wake_word" and not f.released
+    check = [p for p in f.timeline if p["kind"] == "wake_check"][0]
+    assert not check["said"] and check["voice"] < check["voice_needs"] and "known_voice" not in check
+    # With Trust enrolled voices off, as it is by default, the voice isn't looked at.
+    events, f = follow_with(people, embedder, vad, s, anchor_of(tv), checked(False, stretch=tv[11 * SR:12 * SR]))
+    assert of(events, "rejected") and "voice" not in [p for p in f.timeline if p["kind"] == "wake_check"][0]
+
+
+def test_a_false_positive_is_stopped_while_the_streams_start_is_held(household, speakers, voice, vad, embedder):
+    """An engine that starts the stream when it fires: the stream's first
+    0.8 s is held to look for the end of the wake word. The Wake Word
+    Verifier doesn't wait for that."""
+    people, _, _ = household
+    tv = held_out(speakers[2])
+    find = begins_before(0.2)
+    f = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=anchor_of(tv), wake_word_end=find,
+               late_start=True, wake_word_check=checked(False))
+    events, fed = [], 0
+    for c in chunks(tv[2 * SR:6 * SR]):
+        events += f.feed(c)
+        fed += len(c)
+        if of(events, "rejected"):
+            break
+    assert of(events, "rejected")[0]["reason"] == "wake_word" and fed <= 0.4 * SR
+    events += f.finish()
+    assert not find.calls and not of(events, "audio") and not f.released
+    assert of(events, "stats")[0]["end"] == "false_positive"
+
+
+AHEAD = {"gap": -3.1, "needs": -1.0, "sure": -2.0, "sure_needs": -1.5, "phonemes": "heɪdʒɑvɪs", "ms": 3, "ahead": True}
+"""What the Wake Word Verifier found for a kiosk that asked before its session."""
+
+
+def test_a_wake_word_checked_ahead_isnt_checked_again(household, speakers, voice, vad, embedder):
+    """Wait for wake word verification: the kiosk asked before it started the session."""
+    people, _, _ = household
+    guest = held_out(speakers[2])
+    s = Script().add("user", guest[2 * SR:5 * SR]).add("quiet", silence(1.5))
+    seen: list = []
+    found = {**AHEAD, "said": True, "gap": -0.4}
+    f = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=anchor_of(guest),
+               wake_word_check=checked(False, seen), wake_checked=found)
+    events = [e for c in chunks(s.audio) for e in f.feed(c)] + f.finish()
+    assert not seen and not of(events, "rejected") and f.released
+    assert [p for p in f.timeline if p["kind"] == "wake_check"] == [{"t": 0.0, "kind": "wake_check", **found}]
+    assert of(events, "stats")[0]["wake_word_said"] is True
+
+
+def test_a_wake_word_that_failed_ahead_is_a_false_positive_from_the_start(household, speakers, voice, vad, embedder):
+    people, ana, _ = household
+    tv, user = held_out(speakers[2]), held_out(speakers[0])
+    found = {**AHEAD, "said": False}
+    f = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=anchor_of(tv), wake_checked=found)
+    events = f.finish()
+    rejected = of(events, "rejected")
+    assert len(rejected) == 1 and rejected[0]["reason"] == "wake_word" and rejected[0]["t"] == 0
+    stats = of(events, "stats")[0]
+    assert stats["end"] == "false_positive" and stats["wake_word_said"] is False and not f.released
+    # In the voice of someone enrolled it passes on a kiosk with Trust enrolled voices on.
+    trusting = FollowConfig(wake_check_trusts_known=True)
+    f = Follow(trusting, ACCURATE, embedder, vad, people, anchor=anchor_of(user), wake_checked=found)
+    assert f.wake_check["said"] and f.wake_check["known_voice"] and f.wake_check["ahead"]
+    assert not of(f.finish(), "rejected")
+    f = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=anchor_of(user), wake_checked=found)
+    events = f.finish()
+    assert of(events, "speaker")[0]["id"] == ana.id and of(events, "rejected")[0]["reason"] == "wake_word"
+    assert of(events, "stats")[0]["end"] == "false_positive" and "known_voice" not in f.wake_check
+    # The wake clip names nobody, but the wake word's own stretch is close to someone enrolled.
+    f = Follow(trusting, ACCURATE, embedder, vad, people, anchor=anchor_of(tv), wake_checked=found,
+               wake_stretch=user[6 * SR:7 * SR])
+    assert f.wake_check["said"] and f.wake_check["known_voice"] and f.wake_check["voice"] >= ACCURATE.wake_threshold
+    assert not of(f.finish(), "rejected")
+
+
+def test_a_check_that_fails_or_has_nothing_to_go_by_changes_nothing(household, speakers, voice, vad, embedder):
+    people, _, _ = household
+    guest = held_out(speakers[2])
+    s = Script().add("user", guest[2 * SR:5 * SR]).add("quiet", silence(1.5))
+
+    def broken(anchor, head):
+        raise RuntimeError("no model")
+
+    for check in (broken, lambda anchor, head: None):
+        events, f = follow_with(people, embedder, vad, s, anchor_of(guest), check)
+        assert not of(events, "rejected") and f.released
+        assert "wake_word_said" not in of(events, "stats")[0]
+
+
+def test_a_session_without_a_wake_clip_is_not_checked(household, speakers, voice, vad, embedder):
+    people, _, _ = household
+    user = held_out(speakers[0])
+    s = Script().add("user", user[2 * SR:5 * SR]).add("quiet", silence(1.5))
+    seen: list = []
+    events, f = follow_with(people, embedder, vad, s, None, checked(False, seen))
+    assert seen == [] and not of(events, "rejected")
+
+
 # ── the last sounds of the wake word ──────────────────────────────────────
 
 def ends_at(seconds: float):

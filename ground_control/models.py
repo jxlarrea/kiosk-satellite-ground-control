@@ -23,6 +23,13 @@ class SpeakerModel:
     """A 1 s window below this score on the speaker's own voiceprint is someone else."""
     cadence_s: float
     """How often the other-voice check runs while the person talks."""
+    wake_threshold: float
+    """The wake word's own stretch of audio at or above this score on an
+    enrolled voiceprint is that person calling the kiosk, for the Wake Word
+    Verifier. Under the threshold that names someone: a wake word is a
+    second of audio at most, often over a TV. On 357 real wake words the
+    stretch scored 0.50 at the median with Accurate and 0.38 with Light, and
+    on about 1,000 stretches of other speech an engine fired on, 0.2 and 0.14."""
 
 
 SPEAKER_MODELS: dict[str, SpeakerModel] = {
@@ -34,6 +41,7 @@ SPEAKER_MODELS: dict[str, SpeakerModel] = {
         threshold=0.50,
         other_threshold=0.29,
         cadence_s=0.2,
+        wake_threshold=0.35,
     ),
     "light": SpeakerModel(
         key="light",
@@ -43,6 +51,7 @@ SPEAKER_MODELS: dict[str, SpeakerModel] = {
         threshold=0.40,
         other_threshold=0.26,
         cadence_s=0.5,
+        wake_threshold=0.30,
     ),
 }
 
@@ -57,6 +66,12 @@ ISOLATOR_CPU_SHA256 = "3bc999c17e31b0536bc0e7204aa179b0d8f7ed3e8ad40a3552005d986
 behind. On a GPU the full one runs, its quantized LSTMs wouldn't."""
 ISOLATOR_MODEL = "accurate"
 """The Voice Isolator is conditioned on this speaker model's voiceprints."""
+
+VERIFIER_FILE = "zipa_small.onnx"
+VERIFIER_SHA256 = "d0e28b68164e8b1fbd6105100c01798828aa0855000ce9bbbd1a2cec233adf13"
+VERIFIER_TOKENS_FILE = "zipa_small.tokens.txt"
+VERIFIER_TOKENS_SHA256 = "f8e042a0c9130532b22d03ec7cae2f75a23fbec70c450c31a8efb51787b2b8fe"
+"""The Wake Word Verifier's phoneme model in 8 bits and the list of sounds it names."""
 
 ALIGNER_FILE = "wake_word_aligner.onnx"
 ALIGNER_SHA256 = "894258d611a9c4a5175434838eecee364194fab51b2f0836b4e20b95bb89e7ca"

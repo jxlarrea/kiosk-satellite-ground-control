@@ -2,6 +2,14 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
+## Unreleased
+
+### Added
+- **Wake Word Verifier.** A wake word engine now and then wakes a kiosk up to speech that isn't its wake word, most often a voice on TV or a phrase that sounds like it, like "Hey Charles" for "Hey Jarvis". The wake word is now checked 0.3 seconds after the kiosk wakes up. If it wasn't said, the session is stopped and nothing reaches the assistant. It works with every wake word and every wake word engine from the wake word's text alone, so a custom wake word is checked too. A stopped session shows as **False positive** on the Sessions page, and every checked session shows what was heard for the wake word under **Steps**. **Use Wake Word Verifier** under **Settings > Voice Match** is on by default. A check takes about 20 ms on a fast x86 CPU, 60 ms on an Intel N100 and a quarter of a second on a Raspberry Pi 4. On public recordings of "Okay Nabu" from the Wake Word Collective, 93.6% of 1,496 wake words from English speakers were kept, 94.8% of 1,578 from German speakers and 97.2% of 1,522 from French speakers. See [Wake Word Verifier](docs/voice-match.md#wake-word-verifier).
+- **Strictness for the Wake Word Verifier.** **Strictness** under **Settings > Voice Match** sets how close to the wake word a phrase has to sound, in five steps from **Lenient** to **Strict**. A stricter setting stops more phrases that only sound like the wake word and more real wake words said unclearly or over noise. It starts at Lenient. A kiosk can set its own in Kiosk Satellite.
+- **Trust enrolled voices.** With this on for a kiosk, a wake word in the voice of someone enrolled always passes the Wake Word Verifier, however unclear it was. More wake words said over a loud TV are kept that way. A phrase that only sounds like the wake word passes too when someone enrolled says it, so it is off by default. Turn it on in Kiosk Satellite or on the kiosk's page under **Kiosks**.
+- **Wait for wake word verification.** A kiosk with this setting on in Kiosk Satellite asks about the wake word before it plays the wake sound or shows anything. A false positive is then saved as a session of its own and the kiosk starts nothing.
+
 ## v2026.12.3 - 2026-12-07
 
 ### Fixed

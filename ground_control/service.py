@@ -23,7 +23,8 @@ from .engine import Embedder, malloc_trim
 from .models import (ALIGNER_FILE, ALIGNER_SHA256, ISOLATOR_CPU_FILE, ISOLATOR_CPU_SHA256, ISOLATOR_FILE,
                      ISOLATOR_MODEL, ISOLATOR_SHA256, SPEAKER_MODELS, VAD_FILE, VAD_SHA256, VISION_FEATURES,
                      VISION_MODELS, VULKAN_ACCURATE_MS, SpeakerModel, apple_silicon, default_vision_keys,
-                     verified_path)
+                     VERIFIER_FILE, VERIFIER_SHA256, VERIFIER_TOKENS_FILE,
+                     VERIFIER_TOKENS_SHA256, verified_path)
 from .hub import Hub
 from .people import People
 from .session import Session, SessionConfig
@@ -48,6 +49,11 @@ class Status:
     errors: list[str] = field(default_factory=list)
 
 
+def _strictness(value: object) -> int | None:
+    """A Wake Word Verifier strictness from 1 to 5, or None for anything else."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 5 else None
+
+
 class GroundControl:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
@@ -58,6 +64,9 @@ class GroundControl:
         self.faces = Faces(cfg.data_dir)
         self.at_kiosk: dict[str, str | None] = {}
         """Who Face Recognition says is at each kiosk now, by device id."""
+        self.wake_passes: dict[str, tuple[float, str, dict]] = {}
+        """Wake words ``verify_ahead`` passed, by the id the kiosk gave: when,
+        the kiosk and what was found. The session that follows takes it."""
         self.sessions = SessionStore(cfg.data_dir, keep_days=cfg.keep_days, keep_audio=cfg.keep_audio)
         self.hub = Hub(cfg.data_dir / "kiosks.json")
         if self.hub.new:
@@ -102,6 +111,12 @@ class GroundControl:
         self.tail_silence = bool(saved.get("tail_silence", True))
         """Send a little silence after each command's last audio, for speech
         to text that needs audio after the last word (``FollowConfig.tail_silence_s``)."""
+        self.verify = bool(saved.get("verifier", True))
+        """Check that the wake word was said and stop the session when it
+        wasn't (the Wake Word Verifier)."""
+        self.strictness = _strictness(saved.get("verifier_strictness")) or 1
+        """How close to the wake word a phrase has to sound, from 1 (lenient)
+        to 5 (strict), for a kiosk that doesn't set its own (``verifier.STRICTNESS``)."""
         self.short_answers = bool(saved.get("short_answers", True))
         """Take a short reply to a question Home Assistant asked when it
         sounds like one of the people the kiosk answers (``FollowConfig.short_answers``)."""
@@ -110,6 +125,9 @@ class GroundControl:
         self._aligner = None
         self._aligner_failed = False
         self._aligner_lock = threading.Lock()
+        self._verifier = None
+        self._verifier_failed = False
+        self._verifier_lock = threading.Lock()
         self.vision_keys = self._vision_keys(saved)
         """Vision Match's model for each feature (face, hands, recognition):
         Light or Accurate, as chosen or this machine's default."""
@@ -179,6 +197,8 @@ class GroundControl:
                 "isolator_model": ISOLATOR_MODEL,
                 "isolator_on_gpu": self._isolator.on_gpu if self._isolator is not None else None,
                 "aligner": self.align, "aligner_missing": self._aligner_missing(),
+                "verifier": self.verify, "verifier_missing": self._verifier_missing(),
+                "verifier_strictness": self.strictness,
                 "short_answers": self.short_answers,
                 "tail_silence": self.tail_silence,
                 "tail_silence_s": self._tail_silence_s(),
@@ -235,6 +255,13 @@ class GroundControl:
                 self.isolator()  # load it now, so the first command doesn't wait
         if "aligner" in values:
             self.align = out["aligner"] = bool(values["aligner"])
+        if "verifier" in values:
+            self.verify = out["verifier"] = bool(values["verifier"])
+        if "verifier_strictness" in values:
+            v = _strictness(values["verifier_strictness"])
+            if v is None:
+                raise ValueError("verifier_strictness must be 1 to 5")
+            self.strictness = out["verifier_strictness"] = v
         if "short_answers" in values:
             self.short_answers = out["short_answers"] = bool(values["short_answers"])
         if "tail_silence" in values:
@@ -309,6 +336,43 @@ class GroundControl:
                     return None
                 _LOG.info("Wake Word Aligner %s loaded", self._aligner.version)
             return self._aligner
+
+    def _verifier_missing(self) -> str | None:
+        """What checking a wake word needs that this install doesn't have:
+        ``model`` or ``espeak-ng``. None when it has both."""
+        from .aligner import espeak
+
+        if not all((self.cfg.models_dir / f).is_file() for f in (VERIFIER_FILE, VERIFIER_TOKENS_FILE)):
+            return "model"
+        return None if espeak() else "espeak-ng"
+
+    def verifier(self):
+        """The Wake Word Verifier, loaded with the first wake word it
+        checks. None when it is off or can't run here."""
+        if not self.verify or self._verifier_failed:
+            return None
+        with self._verifier_lock:
+            if self._verifier is None and not self._verifier_failed:
+                from .verifier import Verifier
+
+                missing = self._verifier_missing()
+                if missing:
+                    self._verifier_failed = True
+                    _LOG.warning("the Wake Word Verifier can't run: %s", "its model is not in this install"
+                                 if missing == "model" else "espeak-ng is not installed")
+                    return None
+                try:
+                    self._verifier = Verifier(
+                        verified_path(self.cfg.models_dir, VERIFIER_FILE, VERIFIER_SHA256),
+                        verified_path(self.cfg.models_dir, VERIFIER_TOKENS_FILE, VERIFIER_TOKENS_SHA256),
+                        threads=self.cfg.threads)
+                except Exception as err:  # noqa: BLE001 - reported on the status page
+                    self._verifier_failed = True
+                    self.status.errors.append(f"Wake Word Verifier failed to load: {err}")
+                    _LOG.exception("Wake Word Verifier failed to load")
+                    return None
+                _LOG.info("Wake Word Verifier loaded")
+            return self._verifier
 
     def vision_choices(self) -> dict[str, list[str]]:
         """For each feature, the models this install has the files of."""
@@ -494,7 +558,9 @@ class GroundControl:
     def new_follow(self, policy: str = "anyone", anchor=None, people: tuple[str, ...] = (),
                    speaker: str | None = None, isolation: bool = True,
                    wake: dict[str, object] | None = None, asked: bool | None = None,
-                   face: Callable[[], str | None] | None = None, align: bool = True) -> "Follow":
+                   face: Callable[[], str | None] | None = None, verify: bool = True, align: bool = True,
+                   trust_known: bool = False, wake_checked: dict[str, object] | None = None,
+                   wake_stretch=None, strictness: int | None = None) -> "Follow":
         """``isolation``: the kiosk's own switch. Isolation runs when that and
         the service's setting are both on.
 
@@ -509,19 +575,28 @@ class GroundControl:
         ``face``: who is at the kiosk, for a kiosk with Confirm voices with
         faces on (``FollowConfig.face``).
 
-        ``align``: the kiosk's own Wake Word Aligner switch. The end of the
-        wake word is looked for when that and the service's setting are both on."""
+        ``verify`` and ``align``: the kiosk's own Wake Word Verifier and Wake
+        Word Aligner switches. Each runs when that and the service's setting
+        are both on. ``trust_known``: the kiosk's Trust enrolled voices
+        (``FollowConfig.wake_check_trusts_known``).
+
+        ``wake_checked``: what ``verify_ahead`` found for this wake word. It
+        isn't checked again. ``wake_stretch``: the audio of the wake word's
+        own stretch, for one that still needs its voice checked.
+
+        ``strictness``: the kiosk's own, from 1 to 5. None for the service's setting."""
         from .follow import Follow, FollowConfig
 
-        find, late = None, False
+        find, check, late = None, None, False
         phrase = (wake or {}).get("wake_word")
+        language = (wake or {}).get("language")
+        language = language if isinstance(language, str) else None
         if align and wake and wake.get("seamless") and phrase and anchor is not None and speaker is None:
             aligner = self.aligner()
             if aligner is not None:
-                language = wake.get("language")
 
                 def find(anchor_audio, head):
-                    return aligner.find(anchor_audio, head, str(phrase), language if isinstance(language, str) else None)
+                    return aligner.find(anchor_audio, head, str(phrase), language)
 
                 # vsWakeWord starts the stream where the wake word ended. Every other engine
                 # starts it when it fired, after the word, so the start of a command said in
@@ -529,11 +604,67 @@ class GroundControl:
                 engine = wake.get("wake_word_engine")
                 late = isinstance(engine, str) and engine.strip().lower() != "vswakeword"
 
+        # Only a turn a wake word started has one to check: not a reply to a
+        # question, a follow-up or a turn started by hand.
+        if (verify and wake and phrase and anchor is not None and speaker is None and not wake_checked
+                and wake.get("interaction", "wake_word") == "wake_word"):
+            verifier = self.verifier()
+            if verifier is not None:
+
+                from .verifier import STRICTNESS
+
+                min_gap = STRICTNESS[_strictness(strictness) or self.strictness]
+
+                def check(anchor_audio, head):
+                    return verifier.check(anchor_audio, head, str(phrase), language, min_gap=min_gap)
+
         cfg = FollowConfig(policy=policy, people=people, short_answers=asked if self.short_answers else False,
-                           face=face, **({} if self.tail_silence else {"tail_silence_s": 0.0}))
+                           face=face, wake_check_trusts_known=trust_known,
+                           **({} if self.tail_silence else {"tail_silence_s": 0.0}))
         return Follow(cfg, self.model, self.active, self.vad, self.people,
                       anchor=anchor, speaker=speaker, isolator=self.isolator() if isolation else None,
-                      wake_word_end=find, late_start=late)
+                      wake_word_end=find, late_start=late, wake_word_check=check, wake_checked=wake_checked,
+                      wake_stretch=wake_stretch)
+
+    def verify_ahead(self, clip, fired: int, wake: dict[str, object], trust_known: bool = False,
+                     policy: str = "anyone", people: tuple[str, ...] = (), strictness: int | None = None):
+        """The Wake Word Verifier for a kiosk with Wait for wake word
+        verification on, which asks before it starts the session.
+
+        ``clip``: the wake clip. ``fired``: where the wake word engine fired
+        in it, in samples. What follows is what the kiosk heard while it waited.
+
+        Returns what was found and, for a wake word that wasn't said, the
+        session that is its record. None and None with nothing to judge it
+        by, where the kiosk starts the session as it would have."""
+        from .follow import Follow, FollowConfig
+        from .verifier import STRICTNESS
+
+        phrase = wake.get("wake_word")
+        language = wake.get("language")
+        verifier = self.verifier() if phrase else None
+        if verifier is None:
+            return None, None
+        found = verifier.check(clip, np.zeros(0, dtype=np.float32), str(phrase),
+                               language if isinstance(language, str) else None, fired=fired,
+                               min_gap=STRICTNESS[_strictness(strictness) or self.strictness])
+        if found is None:
+            return None, None
+        verdict = {"said": bool(found.said), "gap": found.gap, "needs": found.needs, "sure": found.sure,
+                   "sure_needs": found.sure_needs, "last": found.last, "last_needs": found.last_needs,
+                   "weakest": found.weakest, "weakest_needs": found.weakest_needs,
+                   "phonemes": found.phonemes, "heard": found.heard, "ms": found.ms, "ahead": True}
+        if found.said:
+            return verdict, None
+        # Not said: whose voice it is decides, which takes the speaker model.
+        # A wake word that was said never waits for that.
+        cfg = FollowConfig(policy=policy, people=people, wake_check_trusts_known=trust_known)
+        session = Follow(cfg, self.model, self.active, self.vad, self.people, anchor=clip, wake_checked=verdict,
+                         wake_stretch=found.stretch)
+        if session.wake_check is None:
+            # Someone enrolled this kiosk doesn't answer: the session says so.
+            return None, None
+        return session.wake_check, None if session.wake_check["said"] else session
 
     async def run(self, fn, *args):
         return await asyncio.get_running_loop().run_in_executor(self.pool, fn, *args)

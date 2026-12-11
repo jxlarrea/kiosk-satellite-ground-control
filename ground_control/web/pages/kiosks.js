@@ -3,7 +3,7 @@
 // live view) and how much it looks for Vision Match.
 import { api, socket } from "../api.js";
 import { shell } from "../app.js";
-import { ago, ask, chip, disc, h, icon, kioskAnswers, kioskChip, missingPeople, modeLabel, pageHead, section, toast } from "../ui.js";
+import { ago, ask, chip, disc, h, icon, kioskAnswers, kioskChip, missingPeople, modeLabel, pageHead, section, toast, toggle } from "../ui.js";
 
 const WINDOW_S = 10;
 const fingers = (n) => `${n} finger${n === 1 ? "" : "s"}`;
@@ -63,16 +63,39 @@ function featureRows(kiosk, lastSession, people, status) {
   const isolation = !f.trimming ? chip("Needs Trimming", "c-off")
     : f.isolation === false ? onOff(false)
     : status.isolation ? chip("On", "c-ok") : chip("Off in Ground Control", "c-off");
+  // Trust enrolled voices: what the kiosk says, or its switch here when it doesn't say.
+  const ownTrust = typeof f.verifier_trusts_enrolled === "boolean";
+  const trusts = ownTrust ? f.verifier_trusts_enrolled : kiosk.trust_enrolled === true;
+  // A kiosk from before these switches doesn't say: they are on there.
+  const beside = (own, inService) => !f.trimming ? chip("Needs Trimming", "c-off")
+    : own === false ? onOff(false)
+    : inService ? chip("On", "c-ok") : chip("Off in Ground Control", "c-off");
   return [
     missingPeople(f, people)
       ? row("Recognition", `Answers: ${kioskAnswers(kiosk, lastSession, people)}. Choose them again in Kiosk Satellite under Ground Control > Voice Match > People.`,
             chip("Choose again", "c-warn"))
       : row("Recognition", `Answers: ${kioskAnswers(kiosk, lastSession, people) || "Anyone"}.`, onOff(true)),
     row("Trimming", "Other voices cut out between the user's words.", onOff(f.trimming)),
-    // A kiosk from before this switch doesn't say: it is on there.
-    row("Wake Word Aligner", "The end of the wake word left out of the command.", !f.trimming ? chip("Needs Trimming", "c-off")
-      : f.wake_word_aligner === false ? onOff(false)
-      : status.aligner ? chip("On", "c-ok") : chip("Off in Ground Control", "c-off")),
+    row("Wake Word Verifier", (!trusts
+      ? "False positives are stopped, also in the voice of someone enrolled."
+      : "False positives are stopped. A wake word in the voice of someone enrolled always passes.")
+      + (f.verifier_strictness ? ` Its own strictness is ${f.verifier_strictness} of 5.` : "")
+      + (f.verifier_waits ? " The kiosk waits for the check before it starts a session." : ""), beside(f.wake_word_verifier, status.verifier)),
+    row("Trust enrolled voices", ownTrust
+      ? "Set in Kiosk Satellite on this kiosk."
+      : "With this on, a wake word in the voice of someone enrolled always passes the Wake Word Verifier, however unclear it was. More wake words said over a loud TV are kept. A phrase that only sounds like the wake word passes too when someone enrolled says it. It is off by default.",
+      ownTrust ? onOff(trusts)
+        : toggle(trusts, "Trust enrolled voices", async (on) => {
+            try {
+              await api(`api/kiosks/${encodeURIComponent(kiosk.device_id)}/verifier`, { method: "POST", json: { trust_enrolled: on } });
+              kiosk.trust_enrolled = on;
+              toast(`Trust enrolled voices is ${on ? "on" : "off"} for ${kiosk.name}`);
+              again();
+            } catch (err) {
+              toast(`Couldn't change ${kiosk.name}: ${err.message}`);
+            }
+          })),
+    row("Wake Word Aligner", "The end of the wake word left out of the command.", beside(f.wake_word_aligner, status.aligner)),
     row("Isolation", "Other voices removed under the user's words.", isolation),
     row("Speaker sensor", "Shows who is talking in Home Assistant.", onOff(f.speaker_sensor)),
     row("Show who is talking", "The speaker's name on the voice overlay.", onOff(f.show_speaker)),
