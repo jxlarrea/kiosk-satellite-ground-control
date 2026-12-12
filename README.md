@@ -57,10 +57,6 @@ Trimming doesn't simply end the command when someone else starts talking because
 
 https://github.com/user-attachments/assets/985faf93-9b86-48ce-bbda-41d91d0a1b49
 
-### Wake Word Verifier
-
-A wake word engine now and then wakes a kiosk up to speech that isn't its wake word, most often a voice on TV or a phrase that sounds like it. The Wake Word Verifier checks that the wake word was really said. If it wasn't, the session is stopped 0.3 seconds in and nothing reaches the assistant. It works with any wake word and any wake word engine. It needs Trimming and is on by default. See [Wake Word Verifier](docs/voice-match.md#wake-word-verifier).
-
 ### Wake Word Aligner
 
 If **Talk right after the wake word** is on in Kiosk Satellite, the command's audio starts the moment the wake word is recognized. That happens before the word is over. The end of the wake word then reaches the assistant in front of the command. For example, the "xa" of "Alexa" turns "what time is it" into "So what time is it".
@@ -109,7 +105,7 @@ For Show fingers gestures, the fingers held up on a raised hand are counted on G
 <summary><strong>Voice Match</strong></summary>
 <p></p>
 
-For a five-second command, the **End of command** row shows the processing delay from Trimming and optional Isolation. Recognition and both wake word checks run while you speak. Isolation requires Accurate.
+For a five-second command, the **End of command** row shows the processing delay from Trimming and optional Isolation. Recognition and the Wake Word Aligner run while you speak. Isolation requires Accurate.
 
 #### CPU
 
@@ -119,7 +115,6 @@ For a five-second command, the **End of command** row shows the processing delay
 | Recognition | 95 ms | 18 ms | 276 ms | 29 ms | 25 ms |
 | Trimming | 4 ms | <1 ms | 138 ms | 16 ms | 12 ms |
 | Wake Word Aligner | 50 ms | 15 ms | 15 ms | 4 ms | 10 ms |
-| Wake Word Verifier | 270 ms | 60 ms | 60 ms | 20 ms | 31 ms |
 | Isolation | Needs Accurate | Needs Accurate | 2.55 s | 465 ms | 379 ms |
 | **End of command** | **4 ms** | **<1 ms** | **2.69 s** | **481 ms** | **392 ms** |
 
@@ -145,11 +140,10 @@ Recognition can involve several checks. OpenVINO runs only one-second Accurate c
 | Recognition | 20 ms | 12 ms | 12 ms |
 | Trimming | 10 ms | 6 ms | 6 ms |
 | Wake Word Aligner | 10 ms | <10 ms | 10 ms |
-| Wake Word Verifier | 20 ms | 20 ms | 20 ms |
 | Isolation | 120 ms | 60 ms | 59 ms |
 | **End of command** | **130 ms** | **66 ms** | **65 ms** |
 
-The earlier RTX tests used CUDA 12. The GB10 used CUDA 13 with `KEEP_GPU_MEMORY=true`. Without it, Isolation took about 90 ms on the GB10. The Wake Word Verifier and Wake Word Aligner always run on the CPU.
+The earlier RTX tests used CUDA 12. The GB10 used CUDA 13 with `KEEP_GPU_MEMORY=true`. Without it, Isolation took about 90 ms on the GB10. The Wake Word Aligner always runs on the CPU.
 
 On the GB10, keeping the speaker model's GPU buffers for longer windows saved 20% to 25% per Accurate check and 19% to 31% per Light check. Both builds used `KEEP_GPU_MEMORY=true`. The previous build already kept the one-second buffers.
 
@@ -181,7 +175,6 @@ We replayed a five-second command with TV audio before and after it, using 80 ms
 
 - **Recognition** measures the processing time to identify the speaker from the command when the wake word is too short to identify them. A clear wake word can identify the speaker before the command starts.
 - **Trimming** is the time to decide the command is over once the user stops. The command ends there no matter what the TV is doing.
-- **Wake Word Verifier** measures one check, which starts 0.3 seconds into the command. If a quiet wake word narrowly misses verification, Ground Control may check a louder copy once. Both checks use the same recording.
 - **Wake Word Aligner** is the time to find where the wake word ends. It runs once about a second into the command while the command's first audio is still held for the voice check. It adds nothing at the end of the command.
 - **Isolation** runs once the command ends. On a CPU it uses a version of the model made for the CPU (LSTMs in 8 bits). That version is twice as fast and gives nearly identical results.
 - **End of command** is the sum of the Trimming and Isolation times before rounding. It excludes the wait for enough audio to decide that speech has ended.
@@ -370,7 +363,7 @@ Run the CPU command above in Docker Desktop or OrbStack. Docker on a Mac can't u
 - [Installation](docs/installation.md): the Home Assistant app, Docker on a CPU, an NVIDIA GPU or an Intel GPU, options and updating.
 - [Kiosks](docs/kiosks.md): connecting and approving kiosks, kiosks on another network and each kiosk's page.
 - [People](docs/people.md): adding people, enrollment and personal commands.
-- [Voice Match](docs/voice-match.md): Recognition, Trimming, the Wake Word Verifier, the Wake Word Aligner, Isolation and the speaker models.
+- [Voice Match](docs/voice-match.md): Recognition, Trimming, the Wake Word Aligner, Isolation and the speaker models.
 - [Vision Match](docs/vision-match.md): Face Detection, Hand Gestures, Face Recognition and the vision models.
 - [Backup and moving](docs/backup.md): backing up the data and moving it to another machine for the app and Docker.
 - [Sessions](docs/sessions.md): what each voice command did, its audio and how to download it for an issue.
@@ -385,7 +378,7 @@ Thank you to everyone who supports my work through [Buy Me a Coffee](https://buy
 
 Free for personal, non-commercial use under [CC BY-NC-ND 4.0](LICENSE). Commercial use and redistribution of modified builds are not permitted.
 
-Each model's license is in `models/` in a file named after the model. ReDimNet2 by Palabra.ai and Silero VAD by the Silero Team keep their MIT licenses. ZIPA small by Jian Zhu, Farhan Samir, Eleanor Chodroff and David R. Mortensen, the Wake Word Verifier's phoneme model, keeps its CC BY 4.0 license.
+Each model's license is in `models/` in a file named after the model. ReDimNet2 by Palabra.ai and Silero VAD by the Silero Team keep their MIT licenses.
 
 The Voice Isolator models and the Wake Word Aligner model are not under CC BY-NC-ND 4.0. They have their own licenses: the [Voice Isolator license](models/voice_isolator.LICENSE.md) and the [Wake Word Aligner license](models/wake_word_aligner.LICENSE.md). They may only be used as part of Ground Control with Kiosk Satellite. They may not be redistributed alone or with other software. They may not be converted, modified or used to train other models.
 

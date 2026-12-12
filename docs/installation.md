@@ -146,7 +146,7 @@ The OpenVINO image runs Vision Match's models on an Intel GPU with OpenVINO. A l
 
 For the Accurate speaker model, set `OPENVINO_VOICE=true` to run one-second windows on the Intel GPU in full precision. On an N100, a check took 119 ms on the CPU, 45 ms on the GPU alone and 83 ms on the GPU while Vision Match was active. On an i9-13900H, the same check took 17.5 ms on the CPU and 15.5 ms on the Iris Xe.
 
-The first load took about 18 seconds on the N100 and 7 seconds on the i9 to compile the speaker model. Later starts use the cache in the data folder. Light, other window lengths, Isolation, the Wake Word Aligner and the Wake Word Verifier still use the CPU.
+The first load took about 18 seconds on the N100 and 7 seconds on the i9 to compile the speaker model. Later starts use the cache in the data folder. Light, other window lengths, Isolation and the Wake Word Aligner still use the CPU.
 
 The N100 defaults to Light. To use Accurate, choose it under **Settings > Voice Match**. You can also try `FLUSH_DENORMALS=true` for CPU inference. Measure each option separately because both can speed up the same work.
 

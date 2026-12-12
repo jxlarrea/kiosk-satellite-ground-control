@@ -300,6 +300,8 @@ class SessionStore:
         if show == "cut":
             sql.append("outcome = 'other_voice'")
         elif show == "rej":
+            # false_positive: sessions that Ground Control 2026.12.4 to 2026.12.7 saved
+            # when its Wake Word Verifier stopped them.
             sql.append("outcome IN ('rejected', 'false_positive')")
         if q:
             sql.append("(COALESCE(device_name, device_id, '') || ' ' || COALESCE(speaker_name, "
