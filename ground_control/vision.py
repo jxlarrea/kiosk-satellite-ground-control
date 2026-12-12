@@ -391,6 +391,10 @@ class Look:
     embeddings: list[tuple[list[float], np.ndarray]] | None = None
     """Face Recognition: each face looking at the kiosk, the largest first and
     at most ``faces.MAX_FACES``, as its box and embedding, when asked for."""
+    lit: list[tuple[float, float]] | None = None
+    """For each of ``embeddings``: the face's brightness (the mean of its
+    aligned crop out of 255) and its width as a share of the frame's longer
+    side. ``faces.Recognizer.light`` goes by both."""
 
 
 class Vision:
@@ -453,7 +457,7 @@ class Vision:
         rgb = decode(jpeg, rotation)
         t1 = time.perf_counter()
         ms = {"decode": round((t1 - t0) * 1000, 1)}
-        faces = hand = embeddings = None
+        faces = hand = embeddings = lit = None
         # A look for both runs the hand model beside the face model: neither
         # needs the other's result, and one after the other took the sum of
         # the two.
@@ -469,7 +473,11 @@ class Vision:
                     from .faces import MAX_FACES
 
                     big = sorted(facing, key=lambda f: -f["box"][2])[:MAX_FACES]
-                    embeddings = [(f["box"], self.embed(rgb, f)) for f in big]
+                    crops = [self.crop(rgb, f) for f in big]
+                    embeddings = [(f["box"], self.recognizer(c)) for f, c in zip(big, crops)]
+                    height, width = rgb.shape[:2]
+                    lit = [(round(float(c.mean()), 1), round(f["box"][2] * width / max(width, height), 4))
+                           for f, c in zip(big, crops)]
                     ms["recognize"] = round((time.perf_counter() - t1) * 1000, 1)
         except BaseException:
             if beside is not None:
@@ -481,7 +489,7 @@ class Vision:
             hand, ms["hands"] = self._hand(rgb, hand_min)
         # The stages overlap in a look for both, so their times no longer add up to the look's.
         ms["total"] = round((time.perf_counter() - t0) * 1000, 1)
-        return Look(faces, hand, ms, embeddings)
+        return Look(faces, hand, ms, embeddings, lit)
 
     def _hand(self, rgb: np.ndarray, hand_min: float) -> tuple[dict[str, Any] | None, float]:
         """The shown hand and the hand model's own time in ms."""

@@ -289,6 +289,7 @@ async function detail(kiosk, people, status, onKiosk) {
         else if (e.what === "pin_skipped") addLog(`${e.mode === "lockdown" ? "Lockdown" : "Kiosk"} PIN skipped`, e.name ? `For ${e.name}.` : "");
         else if (e.what === "lockdown_off") addLog("Lockdown off", e.name ? `${e.name} was recognized.` : "");
         else if (e.what === "lockdown_on") addLog("Lockdown on", "Nobody chosen was recognized for 10 seconds.");
+        else if (e.what === "face_light") addLog("Face light on", `The kiosk turned on its ${e.light === "flashlight" ? "flashlight" : "screen light"} for a dark face.`);
         else addLog(e.what === "screensaver_dismissed" ? "Screensaver dismissed" : "Screensaver postponed", "");
         break;
       case "vision_end":

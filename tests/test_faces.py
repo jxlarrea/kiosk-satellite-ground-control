@@ -3,7 +3,8 @@ from __future__ import annotations
 import numpy as np
 
 from ground_control.faces import (
-    GONE_S, MARGIN, NEW_FACE_S, RECHECK_S, SURE_ABOVE, UNKNOWN_RECHECK_S, TEMPLATE, FaceEnrollment, Faces, Recognizer, STEPS, align, similarity,
+    DARK, GONE_S, LIGHT_AFTER_S, LIGHT_NEAR, MARGIN, NEW_FACE_S, RECHECK_S, SURE_ABOVE, UNKNOWN_RECHECK_S, TEMPLATE,
+    FaceEnrollment, Faces, Recognizer, STEPS, align, similarity,
 )
 from ground_control.vision import FACE_3D
 
@@ -161,6 +162,56 @@ def _face(yaw_deg: float, width: float, cx: float = 0.5, flip: bool = False) -> 
 
 class FakeVision:
     recognizer = FakeEmbedder()
+
+
+def scoring(score: float) -> np.ndarray:
+    """A face that scores ``score`` against the first faceprint and nothing against the others."""
+    v = unit(0) * score + unit(2) * (1 - score * score) ** 0.5
+    return v / np.linalg.norm(v)
+
+
+DIM, CLOSE = (DARK - 20, LIGHT_NEAR + 0.08), (DARK + 60, LIGHT_NEAR + 0.08)
+"""A dark face close to the kiosk and the same face in good light, as ``Look.lit`` has them."""
+
+
+def test_a_light_helps_a_dark_close_face_that_partly_matches_and_has_no_name():
+    ids, prints = ["ana", "leo"], np.stack([unit(0), unit(1)])
+    r = Recognizer(threshold=0.3)
+    face = [(BOX, scoring(0.2))]
+    r.add(face, ids, prints, 0.0, [DIM])
+    assert r.light(0.0) is None  # one check is not enough
+    r.add(face, ids, prints, 0.4, [DIM])
+    assert r.light(0.4) is None  # it still gets its time in the light there is
+    r.add(face, ids, prints, LIGHT_AFTER_S, [DIM])
+    track = r.light(LIGHT_AFTER_S)
+    assert track is not None and track.match.person_id is None and track.lum == DIM[0]
+    # A look that sees the face without checking it again keeps the light wanted.
+    r.seen([BOX], LIGHT_AFTER_S + 0.2)
+    assert r.light(LIGHT_AFTER_S + 0.2) is not None
+    # A look in which the face no longer looks at the kiosk does not.
+    assert r.light(LIGHT_AFTER_S + 0.4) is None
+
+
+def test_no_light_for_a_guest_a_far_face_a_lit_face_or_someone_named():
+    ids, prints = ["ana", "leo"], np.stack([unit(0), unit(1)])
+
+    def wanted(score: float, lit: tuple[float, float], threshold: float = 0.3) -> bool:
+        r = Recognizer(threshold=threshold)
+        for now in (0.0, 0.5, LIGHT_AFTER_S):
+            r.add([(BOX, scoring(score))], ids, prints, now, [lit])
+        return r.light(LIGHT_AFTER_S) is not None
+
+    assert wanted(0.2, DIM)
+    assert not wanted(0.1, DIM)  # a guest: under half the Threshold
+    assert not wanted(0.2, (DIM[0], LIGHT_NEAR - 0.02))  # too far for a light to help
+    assert not wanted(0.2, CLOSE)  # in good light, a light changes nothing
+    assert not wanted(0.5, DIM)  # named: the light there is was enough
+    assert not wanted(0.2, DIM, threshold=0.5)  # the floor follows the Threshold
+    # A kiosk that says nothing about its faces' light never gets one.
+    r = Recognizer(threshold=0.3)
+    for now in (0.0, 0.5, LIGHT_AFTER_S):
+        r.add([(BOX, scoring(0.2))], ids, prints, now)
+    assert r.light(LIGHT_AFTER_S) is None
 
 
 def test_the_guided_capture_walks_its_steps_and_says_what_is_wrong():

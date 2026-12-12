@@ -65,6 +65,8 @@ Face Recognition compares each face looking at the kiosk with the faces enrolled
 - **Up to three faces are recognized at once.** The person at the kiosk is the one with the highest score. Someone else becomes the person at the kiosk only after scoring higher two checks in a row or when the person at the kiosk leaves. This keeps it from flipping between two people side by side.
 - **Nobody counts as in front of the kiosk** once no face has looked at it for 3 seconds.
 
+- **A light can help a dark face.** With **Face light** on in Kiosk Satellite, Ground Control tells the kiosk when a light would help. See [Face Light](#face-light).
+
 On kiosk frames from 1 to 3 m in bright and dim light, the enrolled person was recognized in every frame where their face looked at the kiosk. In simulated households of six people, nobody was ever taken for someone else.
 
 Ground Control keeps only small pictures of each enrolled face, lined up and 112 pixels wide. Recognition never keeps a frame. The frames kept with vision sessions follow **Keep frames** under [Settings](#settings).
@@ -78,6 +80,22 @@ Ground Control keeps only small pictures of each enrolled face, lined up and 112
 - **Voices:** with **Confirm voices with faces** on, a voice close to the voiceprint of the person at the kiosk is accepted for them. See [Confirmed by the Face](voice-match.md#confirmed-by-the-face).
 
 A vision session shows who was recognized. It also shows when the kiosk skipped its PIN or turned Lockdown Mode off or on because of who was recognized.
+
+### Face Light
+
+In a dark room a face can score under the Threshold even when it belongs to someone enrolled. With **Face light** on under **Settings > Screensaver > Face Detection** in Kiosk Satellite, the kiosk turns on its screen light or its flashlight for that face. See [In the Dark](https://github.com/jxlarrea/kiosk-satellite/blob/main/docs/screensavers.md#in-the-dark) in the Kiosk Satellite docs for the settings.
+
+Ground Control decides when a light would help. All of these have to be true:
+
+- **The face looks at the kiosk** in the current look.
+- **The face is close.** It is at least 10% of the frame's longer side wide, which is about a meter from a tablet's camera and 70 cm from a wide one.
+- **The face is dark.** Its average brightness is under 45 out of 255. A face capture refuses a face under the same limit as too dark.
+- **The face partly matches someone enrolled.** Its score is at least half the Threshold.
+- **The face still has no name** a second after its first check and after at least two checks.
+
+Motion alone, someone passing by, a face far away, a face turned away, a guest and a face in good light never ask for a light. The kiosk also turns the light on by itself when someone touches a screensaver that only chosen people dismiss in a dark room, since Ground Control can't ask for a light for a face the camera doesn't see. In a week of sessions from four kiosks, about 8 in 10 dark faces close to a kiosk were named within a second without any light. Of the dark faces that got a name at all, 98% scored at least half the Threshold on their first look.
+
+The vision session shows **Face light on** with the light the kiosk used and keeps the frame it was turned on for.
 
 ### Not a Lock
 

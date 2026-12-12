@@ -263,6 +263,7 @@ class FakeVision:
         self.on_gpu = False
         self.delay = delay
         self.face_embedding = np.eye(8, dtype=np.float32)[0]
+        self.face_lit = None
 
     def look(self, data, rotation=0, want=("face", "hands"), recognize=False, hand_min=0.0):
         decode(data, rotation)
@@ -274,7 +275,8 @@ class FakeVision:
             hand = None
         self.recognized = getattr(self, "recognized", 0) + bool(recognize)
         return Look([face] if "face" in want else None, hand if "hands" in want else None, {"decode": 1.0},
-                    [(face["box"], self.face_embedding)] if recognize and "face" in want else None)
+                    [(face["box"], self.face_embedding)] if recognize and "face" in want else None,
+                    [self.face_lit] if self.face_lit and recognize and "face" in want else None)
 
 
 @pytest.fixture
@@ -523,6 +525,59 @@ async def test_a_new_threshold_applies_to_a_kiosk_that_is_already_connected(clie
     assert after["person"]["id"] is None and after["people"] == []
     assert vm.at_kiosk["k1"] is None
     await ws.close()
+
+
+async def test_a_kiosk_with_a_face_light_hears_when_a_light_would_help(client, monkeypatch):
+    from ground_control import faces
+    from tests.test_faces import FakeEmbedder
+
+    monkeypatch.setattr(faces, "LIGHT_AFTER_S", 0.0)
+    fake = FakeVision()
+    use(client, fake)
+    vm = client.app[VM]
+    vm.faces.enroll(vm.people.add("Ana").id, [np.full((112, 112, 3), 10, np.uint8)], {"light": FakeEmbedder()})
+    # A dark face close to the kiosk that scores 0.25 against Ana's faceprint, under the Threshold.
+    fake.face_embedding = np.array([0.25, 0.968, 0, 0, 0, 0, 0, 0], np.float32)
+    fake.face_lit = (12.0, 0.2)
+
+    async def looks(ws) -> list[dict]:
+        out = []
+        for frame_id in (1, 2):
+            await ws.send_json({"type": "frame", "id": frame_id, "want": ["face"]})
+            await ws.send_bytes(jpeg(halves()))
+            out.append(await receive(ws, "result"))
+        return out
+
+    ws = await open_vision(client, recognize=True, light=True)
+    assert (await receive(ws, "ready"))["light"] is True
+    first, second = await looks(ws)
+    assert "light" not in first and second["light"] is True and second["person"]["id"] is None
+    # The kiosk says it turned its light on and the session shows it.
+    await ws.send_json({"type": "outcome", "what": "face_light", "light": "flashlight"})
+    # In good light the same face gets no light.
+    fake.face_lit = (120.0, 0.2)
+    await ws.send_json({"type": "frame", "id": 3, "want": ["face"]})
+    await ws.send_bytes(jpeg(halves()))
+    assert "light" not in await receive(ws, "result")
+    await ws.close()
+    store = vm.sessions
+    for _ in range(50):
+        if store.count(kind="vision"):
+            break
+        await asyncio.sleep(0.05)
+    row = (await (await client.get("/api/sessions?kind=vision", headers=GOOD)).json())["sessions"][0]
+    assert row["summary"] == ["Face light on"]
+    record = await (await client.get(f"/api/sessions/{row['id']}", headers=GOOD)).json()
+    assert {"type": "face_light", "light": "flashlight"}.items() <= next(
+        e for e in record["events"] if e["type"] == "face_light").items()
+    assert "face_light" in [f["reason"] for f in record["frames"]]
+
+    # A kiosk that did not ask for it hears nothing about a light.
+    fake.face_lit = (12.0, 0.2)
+    plain = await open_vision(client, recognize=True)
+    assert (await receive(plain, "ready"))["light"] is False
+    assert all("light" not in r for r in await looks(plain))
+    await plain.close()
 
 
 async def test_without_asking_for_it_a_kiosk_gets_no_recognition(client):

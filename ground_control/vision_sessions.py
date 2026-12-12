@@ -40,10 +40,12 @@ def _spread(values: list[float]) -> dict[str, float | None]:
     return {"p50": _pct(values, 0.5), "p95": _pct(values, 0.95), "max": round(max(values), 1) if values else None}
 
 
-OUTCOMES = ("screensaver_dismissed", "screensaver_postponed", "gesture", "pin_skipped", "lockdown_off", "lockdown_on")
+OUTCOMES = ("screensaver_dismissed", "screensaver_postponed", "gesture", "pin_skipped", "lockdown_off", "lockdown_on",
+            "face_light")
 """What a kiosk reports doing for a vision session: the screensaver dismissed
 or postponed, a finger gesture's action, the kiosk or lockdown PIN skipped
-for a recognized person and Lockdown Mode turned off or on by faces."""
+for a recognized person, Lockdown Mode turned off or on by faces and the
+face light turned on for a dark face (``light``: screen or flashlight)."""
 
 
 @dataclass
@@ -269,9 +271,11 @@ class VisionTracker:
                 event["name"] = message["name"][:60]
             if what == "pin_skipped":
                 event["mode"] = "lockdown" if message.get("mode") == "lockdown" else "kiosk"
+        if what == "face_light":
+            event["light"] = "flashlight" if message.get("light") == "flashlight" else "screen"
         s.events.append(event)
         # The frame the kiosk acted on: the last look before the outcome.
-        if what in ("gesture", "screensaver_dismissed") and s.last is not None and self._keep_frames() \
+        if what in ("gesture", "screensaver_dismissed", "face_light") and s.last is not None and self._keep_frames() \
                 and len(s.frames) < MAX_FRAMES - 1:
             kept = next((f for f in s.frames if f.n == s.last.n), None)
             if kept is None:
@@ -394,6 +398,8 @@ def summary(events: list[dict[str, Any]], stats: dict[str, Any]) -> list[str]:
             out.append("Lockdown off")
         elif e["type"] == "lockdown_on":
             out.append("Lockdown on")
+        elif e["type"] == "face_light" and "Face light on" not in out:
+            out.append("Face light on")
         elif e["type"] == "gesture":
             n = e.get("fingers")
             what = f"{n} finger{'s' if n != 1 else ''}" if n is not None else "Gesture"

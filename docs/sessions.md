@@ -46,10 +46,10 @@ The top of a vision session's page shows what the kiosk did, its length, the vis
 
 | Section | What it shows |
 | --- | --- |
-| Timeline | It has four lanes. **Kiosk** shows what the kiosk did, such as the screensaver dismissed or postponed and each finger gesture with its action. **Face** marks a face looking at the kiosk or turned away. **Hand** marks a hand with its finger count. A count read by only one look is faded. This happens with a hand moving between two shapes. **Time** shows how long Ground Control took and the round trip from the kiosk. |
+| Timeline | It has four lanes. **Kiosk** shows what the kiosk did, such as the screensaver dismissed or postponed, the face light turned on and each finger gesture with its action. **Face** marks a face looking at the kiosk or turned away. **Hand** marks a hand with its finger count. A count read by only one look is faded. This happens with a hand moving between two shapes. **Time** shows how long Ground Control took and the round trip from the kiosk. |
 | Steps | Each step in order: a face seen, a face looking at the kiosk, the person recognized by Face Recognition, a hand, each new finger reading, what the kiosk did and why the session ended. A finger reading counts once two hand looks in a row give the same count. A hand that is blurred while it moves can read as any count for one look. |
 | Performance | The median, 95th percentile and slowest time for reading the frame, Face Detection, Hand Gestures and Ground Control's whole look. It also shows the kiosk's time to encode each frame and the round trip from the kiosk. For each finger gesture, it shows the time from the first look that read its finger count to the kiosk running its action. This time includes the gesture's hold time. It also counts the frames dropped for a newer one and the frames that couldn't be read. |
-| Frames | Up to 8 frames with the faces and the hand drawn on them: the first look, the first face looking at the kiosk, each new finger reading, the frame each gesture or screensaver dismissal acted on and the last look. |
+| Frames | Up to 8 frames with the faces and the hand drawn on them: the first look, the first face looking at the kiosk, each new finger reading, the frame each gesture or screensaver dismissal acted on, the frame the face light was turned on for and the last look. |
 
 ## Downloading a Session
 

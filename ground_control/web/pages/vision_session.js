@@ -10,7 +10,7 @@ const ENDS = {
 
 const REASONS = {
   first: "First look", facing: "Looking at the kiosk", reading: "New finger reading", last: "Last look", look: "Look",
-  gesture: "Gesture", screensaver_dismissed: "Screensaver dismissed",
+  gesture: "Gesture", screensaver_dismissed: "Screensaver dismissed", face_light: "Face light on",
 };
 
 /** A face looking at the kiosk, on a frame: green, like a connected kiosk. */
@@ -30,13 +30,14 @@ const modelsText = (record) => {
   return Object.entries(by).map(([k, fs]) => `${label(k)} ${and(fs)}`).join(", ");
 };
 
-const OUTCOMES = ["screensaver_dismissed", "screensaver_postponed", "gesture", "pin_skipped", "lockdown_off", "lockdown_on"];
+const OUTCOMES = ["screensaver_dismissed", "screensaver_postponed", "gesture", "pin_skipped", "lockdown_off", "lockdown_on", "face_light"];
 
 function outcomeLabel(e) {
   if (e.type === "gesture") return `${fingers(e.fingers ?? 0)}${e.action ? ` → ${e.action}` : ""}`;
   if (e.type === "pin_skipped") return `${e.mode === "lockdown" ? "Lockdown" : "Kiosk"} PIN skipped`;
   if (e.type === "lockdown_off") return "Lockdown off";
   if (e.type === "lockdown_on") return "Lockdown on";
+  if (e.type === "face_light") return "Face light on";
   return e.type === "screensaver_dismissed" ? "Screensaver dismissed" : "Screensaver postponed";
 }
 
@@ -139,6 +140,10 @@ function steps(record) {
     }
     if (e.type === "lockdown_off") out.push(["Lockdown off", `${e.name || "A chosen person"} was recognized at the kiosk, so Lockdown Mode was turned off.`, e.t]);
     if (e.type === "lockdown_on") out.push(["Lockdown on", "Nobody chosen was recognized for 10 seconds, so Lockdown Mode was turned on.", e.t]);
+    if (e.type === "face_light") {
+      out.push(["Face light on", `The face looking at the kiosk was too dark to recognize, so the kiosk turned on its ${
+        e.light === "flashlight" ? "flashlight" : "screen light"}.`, e.t]);
+    }
     if (e.type === "gesture") out.push([`${fingers(e.fingers ?? 0)} gesture`, e.action ? `${e.action}.` : "The kiosk ran the gesture's action.", e.t]);
     if (e.type === "recognized") out.push([`${e.name || "Someone"} recognized`, `Score ${e.score} against their enrolled face.${e.at_kiosk === false ? " They were in view while someone else was at the kiosk." : ""}`, e.t]);
     if (e.type === "end") out.push(["End", `${ENDS[e.reason] || "Ended"}.`, e.t]);

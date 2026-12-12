@@ -947,7 +947,11 @@ async def vision_ws(request: web.Request) -> web.WebSocketResponse:
     that arrives while another waits takes its place: the one it replaces is
     answered ``dropped``. ``outcome`` messages say what the kiosk did with the
     results, for the vision session they belong to (see
-    ground_control.vision_sessions)."""
+    ground_control.vision_sessions).
+
+    A kiosk with a face light starts with ``light``. A face look's result
+    then says ``light`` while a light on the face would help name it (see
+    ``faces.Recognizer.light``)."""
     vm = request.app[VM]
     ws, start = await _kiosk_start(request)
     if start is None:
@@ -965,9 +969,11 @@ async def vision_ws(request: web.Request) -> web.WebSocketResponse:
     kiosk = vm.hub.seen(device_id, start.get("device_name"))
     who = kiosk.name if kiosk else device_id or "an unknown kiosk"
     recognize = start.get("recognize") is True and "face" in want
-    _LOG.info("vision from %s: %s%s", who, " and ".join(want), " with Face Recognition" if recognize else "")
+    light = recognize and start.get("light") is True
+    _LOG.info("vision from %s: %s%s%s", who, " and ".join(want), " with Face Recognition" if recognize else "",
+              " and a face light" if light else "")
     await ws.send_json({"type": "ready", "model": vision.label, "models": vision.keys, "want": list(want),
-                        "max_looks": vision.max_looks, "recognize": recognize})
+                        "max_looks": vision.max_looks, "recognize": recognize, "light": light})
     waiting: dict[str, Any] | None = None
     wake = asyncio.Event()
     looks = 0
@@ -991,7 +997,7 @@ async def vision_ws(request: web.Request) -> web.WebSocketResponse:
     # Face Recognition: who is in front of this kiosk, over its face looks.
     rec = Recognizer(vm.face_threshold)
     prints: dict[str, Any] = {"ids": None}
-    shown: dict[str, Any] = {"key": (None, True)}
+    shown: dict[str, Any] = {"key": (None, True), "light": False}
 
     def faceprints() -> tuple[list[str], Any]:
         if prints["ids"] is None:
@@ -1079,8 +1085,15 @@ async def vision_ws(request: web.Request) -> web.WebSocketResponse:
                     ids, m = faceprints()
                     # The Threshold as it is set now, not as it was when this kiosk connected.
                     rec.threshold = vm.face_threshold
-                    rec.add(look.embeddings, ids, m, now)
+                    rec.add(look.embeddings, ids, m, now, look.lit)
                 result["person"], result["people"] = await tell_person()
+                dark = rec.light(now) if light else None
+                if dark is not None:
+                    result["light"] = True
+                    if not shown["light"]:
+                        _LOG.info("a light would help name the face at %s (score %.2f, brightness %.0f of 255)",
+                                  who, dark.match.score, dark.lum)
+                shown["light"] = dark is not None
             _LOG.debug("vision %s frame %s: %s", who, job["id"], result)
             if not ws.closed:
                 await ws.send_json(result)

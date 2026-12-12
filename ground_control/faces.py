@@ -295,6 +295,19 @@ SWITCH_AFTER = 2
 """Checks in a row another person has to score higher before they become the person at the kiosk."""
 SAME_FACE = 0.6
 """A face in the next look is the same one when its center moved less than this many face widths."""
+DARK = 45.0
+"""A face crop darker than this, on average out of 255, is a dark face: too
+dark to enroll and one a light can help recognize."""
+LIGHT_NEAR = 0.1
+"""A light only helps a face at least this wide, as a share of the frame's
+longer side: about a meter from a tablet's camera and 70 cm from a wide one."""
+LIGHT_FLOOR = 0.5
+"""This share of the Threshold is the lowest score that partly matches an
+enrolled face. In a week of kiosk sessions, 98% of the dark faces that got a
+name scored this much on their first look."""
+LIGHT_AFTER_S = 1.0
+"""A face gets this long to be named in the light there is. Of the dark faces
+that got a name in a week of kiosk sessions, 82 of 94 had it by then."""
 
 
 @dataclass
@@ -315,6 +328,10 @@ class _Track:
     recent: list[tuple[float, np.ndarray]] = field(default_factory=list)
     match: Match | None = None
     last_check: float = float("-inf")
+    lum: float | None = None
+    """How bright the face was at its last check, see ``vision.Look.lit``."""
+    near: float = 0.0
+    """How wide the face was at its last check, as a share of the frame's longer side."""
 
 
 def _center(box: list[float]) -> tuple[float, float]:
@@ -335,7 +352,8 @@ class Recognizer:
     ``wants(now)`` says whether the next look's faces are worth embeddings,
     ``add(faces, ids, prints, now)`` takes them as ``(box, embedding)`` pairs,
     ``seen(boxes, now)`` is called for every look with faces looking at the
-    kiosk and ``tick(now)`` lets faces go after ``GONE_S``."""
+    kiosk and ``tick(now)`` lets faces go after ``GONE_S``. ``light(now)``
+    says whether a light on the face would help name it."""
 
     threshold: float
     current: Match | None = None
@@ -377,16 +395,36 @@ class Recognizer:
                 track.box, track.last_seen = box, now
 
     def add(self, faces: list[tuple[list[float], np.ndarray]], ids: list[str], prints: np.ndarray,
-            now: float) -> Match | None:
+            now: float, lit: list[tuple[float, float]] | None = None) -> Match | None:
+        """``lit``: each face's brightness and width (``vision.Look.lit``), for ``light``."""
         taken: set[int] = set()
-        for box, embedding in faces[:MAX_FACES]:
+        for n, (box, embedding) in enumerate(faces[:MAX_FACES]):
             track = self._track_for(box, now, taken=taken)
             taken.add(track.id)
             track.box, track.last_seen, track.last_check = box, now, now
+            if lit is not None and n < len(lit):
+                track.lum, track.near = lit[n]
             track.recent = [(t, e) for t, e in track.recent if now - t <= WINDOW_S][-(LOOKS - 1):] + [(now, embedding)]
             track.match = self._name(track, ids, prints)
         self._choose()
         return self.current
+
+    def light(self, now: float) -> _Track | None:
+        """The face a light would help name, if there is one: looking at the
+        kiosk in the look at ``now``, close, too dark, partly matching an
+        enrolled face and still without a name after ``LIGHT_AFTER_S`` and two
+        checks. A guest, a face far away, a face turned away and a face in
+        good light never are."""
+        floor = self.threshold * LIGHT_FLOOR
+        for t in self._tracks:
+            m = t.match
+            if m is None or m.person_id or m.looks < 2 or m.score < floor:
+                continue
+            if t.last_seen < now or now - t.first_seen < LIGHT_AFTER_S:
+                continue
+            if t.lum is not None and t.lum < DARK and t.near >= LIGHT_NEAR:
+                return t
+        return None
 
     def tick(self, now: float) -> bool:
         """True when someone left and the people named changed."""
@@ -479,8 +517,6 @@ FAR_OF_NEAR = 0.7
 SAME_PERSON = 0.35
 """A crop has to be this similar to the first step's to be the same person."""
 MIN_GAP_S = 0.25
-DARK = 45.0
-"""A face crop darker than this, on average out of 255, is too dark to enroll."""
 
 
 class FaceEnrollment:
