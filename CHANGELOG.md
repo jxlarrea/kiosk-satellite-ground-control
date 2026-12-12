@@ -9,6 +9,7 @@ All notable changes to Kiosk Satellite Ground Control are documented here.
 - **Faster follow-ups with Isolation.** Voice Match checks the same speech window once when deciding whether to keep a follow-up. Isolation also reuses CPU memory while cleaning each command.
 - **Optional acceleration for Accurate.** Set `FLUSH_DENORMALS=true` for faster CPU checks on an Intel N100 or `OPENVINO_VOICE=true` in the OpenVINO image to run one-second checks on the Intel GPU.
 - **Faster CUDA speaker checks.** With `KEEP_GPU_MEMORY=true`, the speaker model also keeps buffers for 1.5-second and 4-second windows.
+- **Updated Voice Match benchmarks.** The README and installation guide include new command timings for the Raspberry Pi 4, Intel N100, Core i9, M5 Pro and NVIDIA GB10.
 
 ## v2026.12.4 - 2026-12-11
 

@@ -96,7 +96,7 @@ Each feature has its own Light or Accurate model under **Settings > Vision Match
 Both hand models are trained on HaGRIDv2 gestures. What each choice changes:
 
 - **Face Detection:** both models found every face looking at the kiosk on the test set and let the same turned heads through. Accurate takes about 3 times as long, so Light is the default on a CPU.
-- **Hand Gestures:** Accurate gets the finger count right more often at 3 m and in dim light, 96% of frames compared to 68%. The hand model runs on every hand look and Accurate is slow on a CPU: 1.8 s a look on an Intel N100, 352 ms on an i9-13900H and 256 ms on a MacBook Pro M5. Light is the default on a CPU.
+- **Hand Gestures:** Accurate gets the finger count right more often at 3 m and in dim light, 96% of frames compared to 68%. The hand model runs on every hand look and Accurate is slow on a CPU: 1.8 s a look on an Intel N100, 352 ms on an i9-13900H and 256 ms on a MacBook Pro (M5 Pro). Light is the default on a CPU.
 - **Face Recognition:** Accurate recognizes small faces in dim light more often, 93% compared to 71%. After its first 2 seconds in view a face is checked at most once a second, so Accurate is the default on x86 CPUs and Apple M-series chips. It takes 173 ms a face on an Intel N100. A Raspberry Pi and other ARM CPUs use Light.
 
 In the [Vulkan image](installation.md#amd-gpu), Face Detection and Hand Gestures are Accurate by default when the GPU runs the Accurate model in 50 ms or less. Ground Control times both at start.
@@ -112,7 +112,7 @@ A look with every feature on each machine's default models:
 | Raspberry Pi 4 | Light | 671 ms |
 | Intel N100 | Light, Accurate recognition | 292 ms |
 | i9-13900H | Light, Accurate recognition | 64 ms |
-| MacBook Pro M5, in Docker | Light, Accurate recognition | 70 ms |
+| MacBook Pro (M5 Pro), in Docker | Light, Accurate recognition | 70 ms |
 | Intel N100 with the OpenVINO image | Light, Accurate recognition | 81 ms |
 | i9-13900H's Iris Xe with the OpenVINO image | Light, Accurate recognition | 25 ms |
 | RTX 3050 | Accurate | 34 ms |

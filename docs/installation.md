@@ -6,12 +6,12 @@ Kiosk Satellite Ground Control runs on a CPU or GPU accelerated (CUDA, OpenVINO 
 
 Every Voice Match and Vision Match feature runs on the Ground Control machine instead of the kiosks. How long each one takes depends on that machine:
 
-| Machine | Speaker model | Isolation | Vision Match look |
+| Machine | Default speaker model | Isolation for a five-second command | Vision Match look |
 | --- | --- | --- | --- |
-| NVIDIA GPU | Accurate | Under a tenth of a second per command | 17 to 34 ms |
-| x86 CPU with more than 4 cores | Accurate | About half a second per command | 64 ms on an i9-13900H |
-| Mac with an Apple M-series chip | Accurate | Under half a second per command on an M5 | 70 ms on an M5 |
-| Intel N100 and other small x86 CPUs | Light | About 3 seconds per command with Accurate | 292 ms |
+| NVIDIA GPU | Accurate | 59 ms on a GB10 with `KEEP_GPU_MEMORY=true`, 120 ms on an RTX 3050 | 17 to 34 ms |
+| x86 CPU with more than 4 cores | Accurate | 465 ms on an i9-13900H | 64 ms on an i9-13900H |
+| Mac with an Apple M-series chip | Accurate | 379 ms on an M5 Pro | 70 ms on an M5 Pro |
+| Intel N100 and other small x86 CPUs | Light | 2.55 s on an N100 with Accurate | 292 ms on an N100 |
 | Intel GPU with the OpenVINO image | As on the machine's CPU | As on the machine's CPU | 81 ms on an Intel N100, 25 ms on an Iris Xe |
 | AMD GPU with the Vulkan image | As on the machine's CPU | Depends on the GPU | Depends on the GPU. See [AMD GPU](#amd-gpu) |
 | Raspberry Pi 4, Home Assistant Green and other ARM boards | Light | Too slow | 671 ms on a Pi 4 |
@@ -85,7 +85,7 @@ docker run -d --name ground-control --network host \
   -v ground-control:/data ghcr.io/jxlarrea/kiosk-satellite-ground-control
 ```
 
-The CPU image runs on any amd64 or arm64 machine. On Linux ARM64, including a Raspberry Pi 4, the image includes faster versions of the speech detector and both speaker models. They use the same weights and existing voiceprints. Apple Silicon uses the original models.
+The CPU image runs on amd64 and arm64. On a Raspberry Pi 4, the optimized ARM64 models reduced processing time by 8.6% to 9.7% across three Light replays. They use the same weights and existing voiceprints. Use Light on a Pi 4. A one-second check averaged 94 ms with Light and 300 ms with Accurate. Apple Silicon uses the original models.
 
 On an Intel N100 with the Accurate speaker model, try `FLUSH_DENORMALS=true`. This reduced the median time for a one-second check from 119 ms to 67 ms. The improvement for Light was small. This setting changes how ONNX Runtime handles extremely small floating-point values and can affect other calculations on the same threads. It's off by default. Restart the container to change it. See [Choosing a Machine](#choosing-a-machine) for what each kind of CPU keeps up with.
 
@@ -111,7 +111,7 @@ The image is built for amd64 and arm64, so it also runs on an NVIDIA GB10. The C
 
 #### GPU Memory
 
-This table shows how much GPU memory the CUDA image uses with the Accurate speaker model. It was measured on an RTX 4000 SFF Ada and a GB10:
+These measurements used the Accurate speaker model on an RTX 4000 SFF Ada and a GB10 with `KEEP_GPU_MEMORY` off.
 
 | | amd64 image (CUDA 12) | arm64 image (CUDA 13) |
 | --- | --- | --- |
@@ -122,7 +122,15 @@ This table shows how much GPU memory the CUDA image uses with the Accurate speak
 
 Ground Control keeps the first two amounts for as long as it runs. While a command runs, it needs up to 0.3 GB more. With Isolation, a command of 10 seconds or longer needs up to 0.8 GB more. That memory is freed once the command is done. Commands that end at the same moment are cleaned one after the other, so the total never goes above that. If the GPU is shared with an LLM or speech-to-text, leave that much free for Ground Control.
 
-If the GPU has memory to spare, set `KEEP_GPU_MEMORY` to `true`. The speaker model then keeps buffers for 1.5-second and 4-second windows as well as the usual one-second window. This used about 77 MiB more on a GB10 with Accurate. Isolation keeps about 0.75 GB more memory between commands. Each command is done about 0.03 s sooner on a GB10 and 0.01 s sooner on an RTX 4000. Vision Match's models keep about 0.25 GB more between looks. A look with every feature then takes 17 ms instead of 31 ms on a GB10 and 17 ms instead of 21 ms on an RTX 4000.
+If the GPU has memory to spare, set `KEEP_GPU_MEMORY=true`. On the GB10, this affects three parts of Ground Control.
+
+| Feature | Extra GPU memory held between runs | Measured time |
+| --- | --- | --- |
+| Accurate speaker checks | 77 MiB for the 1.5-second and 4-second buffers | 6.39 ms and 10.66 ms per check, respectively |
+| Isolation | About 0.75 GB | 59 ms for a five-second command, down from about 90 ms |
+| Vision Match | About 0.25 GB | 17 ms per look with all features, down from 31 ms |
+
+On an RTX 4000, the same setting saved about 10 ms per command with Isolation and reduced a Vision Match look from 21 ms to 17 ms.
 
 ### Intel GPU
 
@@ -136,7 +144,9 @@ docker run -d --name ground-control --network host --device /dev/dri \
 
 The OpenVINO image runs Vision Match's models on an Intel GPU with OpenVINO. A look takes a fraction of its time on the CPU (see [Performance Benchmarks](../README.md#performance-benchmarks)). Voice Match uses the CPU by default.
 
-For the Accurate speaker model, set `OPENVINO_VOICE=true` to run one-second windows on the Intel GPU in full precision. On an N100, the median time per check fell from 119 ms to 45 ms. The first load can take about 18 seconds to compile the model. Later starts use the cache in the data folder. The GPU is shared with Vision Match. Light, other window lengths, Isolation, the Wake Word Aligner and the Wake Word Verifier still use the CPU.
+For the Accurate speaker model, set `OPENVINO_VOICE=true` to run one-second windows on the Intel GPU in full precision. On an N100, a check took 119 ms on the CPU, 45 ms on the GPU alone and 83 ms on the GPU while Vision Match was active. On an i9-13900H, the same check took 17.5 ms on the CPU and 15.5 ms on the Iris Xe.
+
+The first load took about 18 seconds on the N100 and 7 seconds on the i9 to compile the speaker model. Later starts use the cache in the data folder. Light, other window lengths, Isolation, the Wake Word Aligner and the Wake Word Verifier still use the CPU.
 
 The N100 defaults to Light. To use Accurate, choose it under **Settings > Voice Match**. You can also try `FLUSH_DENORMALS=true` for CPU inference. Measure each option separately because both can speed up the same work.
 
@@ -189,7 +199,7 @@ These are the times on an RTX 4000 through Vulkan, next to its i9-13900H on four
 | Model | GPU through Vulkan | CPU |
 | --- | --- | --- |
 | Accurate speaker model, a 1 second check | 7 ms | 15 ms |
-| Isolation, a 5 second command | 0.12 s | 0.57 s |
+| Isolation, a five-second command | 120 ms | 465 ms |
 | Face Detection, Light and Accurate | 8 and 13 ms | 17 and 45 ms |
 | Hand Gestures, Light and Accurate | 5 and 26 ms | 22 and 290 ms |
 | Face Recognition, Light and Accurate | 3 and 14 ms | 6 and 30 ms |
@@ -220,7 +230,7 @@ It has not been tested on a Radeon card yet.
 
 ### Mac with Apple Silicon
 
-Ground Control runs with the CPU image in [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [OrbStack](https://orbstack.dev) on a Mac with an Apple M-series chip. Docker on a Mac can't use the Mac's GPU, so everything runs on the CPU. An M-series chip is fast enough for every feature. On a MacBook Pro M5, all Voice Match features together add about 0.8 s to a 5 s command. A look with every Vision Match feature takes 70 ms.
+Use the CPU image in [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [OrbStack](https://orbstack.dev) on a Mac with an Apple M-series chip. All models run on the CPU. On a MacBook Pro with an M5 Pro and four inference threads in Docker Desktop, processing at the end of a five-second command took about 0.39 s with Isolation and 12 ms without it. A look with every Vision Match feature took 70 ms.
 
 1. Install Docker Desktop or OrbStack.
 2. Start Ground Control with its port published:

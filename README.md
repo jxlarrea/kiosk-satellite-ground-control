@@ -71,7 +71,7 @@ With the Wake Word Aligner, the command starts where the wake word ends. It work
 
 Trimming leaves other voices out between the user's words. Isolation uses the user's voiceprint to also remove other voices where they overlap the user's. Turn it on under **Settings > Voice Match > Isolation**. It needs the Accurate speaker model. To turn it off for one kiosk, use **Enable Isolation** in Kiosk Satellite.
 
-Isolation processes a whole turn at once, so it adds a delay after the user stops talking. The delay is under a tenth of a second on an NVIDIA GPU (see [Performance Benchmarks](#performance-benchmarks)).
+Isolation processes a whole turn after the user stops talking. For a five-second command, it took 59 to 120 ms on the NVIDIA GPUs we tested. See [Performance Benchmarks](#performance-benchmarks).
 
 <video src="assets/videos/voice-match-isolation.mp4" controls width="100%"></video>
 
@@ -109,39 +109,62 @@ For Show fingers gestures, the fingers held up on a raised hand are counted on G
 <summary><strong>Voice Match</strong></summary>
 <p></p>
 
-These tables show how much latency each feature adds to a 5-second command.
+For a five-second command, the **End of command** row shows the processing delay from Trimming and optional Isolation. Recognition and both wake word checks run while you speak. Isolation requires Accurate.
 
 #### CPU
 
-| | Raspberry Pi 4 | Intel N100 | Intel N100 | i9-13900H | MacBook Pro M5 |
+| | Raspberry Pi 4 | Intel N100 | Intel N100 | i9-13900H | MacBook Pro (M5 Pro) |
 |---|---|---|---|---|---|
 | Speaker model | Light | Light | Accurate | Accurate | Accurate |
-| Recognition | 0.11 s | 0.02 s | 0.27 s | 0.04 s | 0.02 s |
-| Trimming | <0.01 s | <0.01 s | 0.14 s | 0.02 s | 0.01 s |
-| Wake Word Aligner | 0.05 s | 0.02 s | 0.02 s | <0.01 s | 0.01 s |
-| Wake Word Verifier | 0.27 s | 0.06 s | 0.06 s | 0.02 s | 0.03 s |
-| Isolation | Too slow | Needs Accurate | 2.68 s | 0.57 s | 0.37 s |
-| **All features** | **<0.01 s** (no Isolation) | **<0.01 s** (no Isolation) | **2.82 s** | **0.59 s** | **0.38 s** |
+| Recognition | 95 ms | 18 ms | 276 ms | 29 ms | 25 ms |
+| Trimming | 4 ms | <1 ms | 138 ms | 16 ms | 12 ms |
+| Wake Word Aligner | 50 ms | 15 ms | 15 ms | 4 ms | 10 ms |
+| Wake Word Verifier | 270 ms | 60 ms | 60 ms | 20 ms | 31 ms |
+| Isolation | Needs Accurate | Needs Accurate | 2.55 s | 465 ms | 379 ms |
+| **End of command** | **4 ms** | **<1 ms** | **2.69 s** | **481 ms** | **392 ms** |
 
-These numbers use the CPU image with Ground Control's default threads. That is 2 threads on the Pi and the N100 and 4 on the others. The MacBook Pro runs it in Docker Desktop.
+We used two inference threads on the Pi and N100 and four on the i9 and Mac. The Mac ran in Docker Desktop. On the Pi 4, the optimized ARM64 models cut processing time by 8.6% to 9.7% in three Light replays. A one-second Light check took 94 ms on average, down from 101 ms.
+
+#### Intel CPU and GPU options
+
+On the N100, Light is the default. With Accurate, you can speed up the CPU checks or run one-second checks on the Intel GPU. We tested each option separately.
+
+| N100 with Accurate | One-second speaker check | Recognition | Trimming |
+|---|---:|---:|---:|
+| CPU | 119 ms | 276 ms | 138 ms |
+| CPU with `FLUSH_DENORMALS=true` | 67 ms | 135 ms | 68 ms |
+| OpenVINO with `OPENVINO_VOICE=true` | 45 ms | 166 ms | 46 ms |
+
+Recognition can involve several checks. OpenVINO runs only one-second Accurate checks on the GPU. Other lengths and Isolation still use the CPU. With Vision Match active on the same N100 GPU, the median one-second check took 83 ms. On the i9-13900H, the same check took 17.5 ms on the CPU and 15.5 ms on the Iris Xe. See [Intel GPU](docs/installation.md#intel-gpu).
 
 #### NVIDIA GPU (CUDA)
 
 | | RTX 3050 | RTX 4000 SFF Ada | GB10 |
 |---|---|---|---|
 | Speaker model | Accurate | Accurate | Accurate |
-| Recognition | 0.02 s | 0.01 s | 0.01 s |
-| Trimming | 0.01 s | <0.01 s | <0.01 s |
-| Wake Word Aligner | 0.01 s | <0.01 s | 0.01 s |
-| Wake Word Verifier | 0.02 s | 0.02 s | 0.02 s |
-| Isolation | 0.12 s | 0.06 s | 0.06 s |
-| **All features** | **0.13 s** | **0.07 s** | **0.07 s** |
+| Recognition | 20 ms | 12 ms | 12 ms |
+| Trimming | 10 ms | 6 ms | 6 ms |
+| Wake Word Aligner | 10 ms | <10 ms | 10 ms |
+| Wake Word Verifier | 20 ms | 20 ms | 20 ms |
+| Isolation | 120 ms | 60 ms | 59 ms |
+| **End of command** | **130 ms** | **66 ms** | **65 ms** |
 
-These numbers use the CUDA image with CUDA 12 on the RTX 3050 and the RTX 4000 and CUDA 13 on the GB10. Isolation's time depends on the GPU's compute, so a GPU with about half the compute takes about twice as long. `KEEP_GPU_MEMORY` is on for the GB10. It keeps Isolation's GPU memory between commands (see [GPU Memory](docs/installation.md#gpu-memory)). Without it, Isolation takes 0.09 s there. The Wake Word Verifier and the Wake Word Aligner run on the machine's CPU even in the CUDA image.
+The earlier RTX tests used CUDA 12. The GB10 used CUDA 13 with `KEEP_GPU_MEMORY=true`. Without it, Isolation took about 90 ms on the GB10. The Wake Word Verifier and Wake Word Aligner always run on the CPU.
+
+On the GB10, keeping the speaker model's GPU buffers for longer windows saved 20% to 25% per Accurate check and 19% to 31% per Light check. Both builds used `KEEP_GPU_MEMORY=true`. The previous build already kept the one-second buffers.
+
+| GB10 speaker check | 2026.12.4 | With buffer reuse |
+|---|---:|---:|
+| Accurate, 1.5 seconds | 8.02 ms | 6.39 ms |
+| Accurate, 4 seconds | 14.26 ms | 10.66 ms |
+| Light, 1.5 seconds | 6.21 ms | 5.03 ms |
+| Light, 4 seconds | 9.00 ms | 6.20 ms |
+
+Across 20 paired replays, median processing time for an isolated follow-up fell from 74.6 ms to 65.2 ms. The cleaned audio matched byte for byte. Total processing time for the two-turn conversation varied with CPU scheduling.
 
 #### GPU Memory
 
-This table shows how much GPU memory the CUDA image uses with the Accurate speaker model. It was measured on the RTX 4000 SFF Ada and the GB10.
+These measurements used Accurate on the RTX 4000 SFF Ada and GB10 with `KEEP_GPU_MEMORY` off.
 
 | | amd64 image (CUDA 12) | arm64 image (CUDA 13) |
 |---|---|---|
@@ -150,20 +173,19 @@ This table shows how much GPU memory the CUDA image uses with the Accurate speak
 | Most during a command | 0.9 GB | 0.9 GB |
 | Most during a command, with Isolation | 1.6 GB | 1.7 GB |
 
-Ground Control keeps the first two amounts for as long as it runs. The memory a command adds is freed once the command is done. See [GPU Memory](docs/installation.md#gpu-memory).
+With `KEEP_GPU_MEMORY=true`, the extra speaker buffers used about 77 MiB on the GB10. Isolation kept about 0.75 GB more between commands. See [GPU Memory](docs/installation.md#gpu-memory).
 
 #### How It Is Measured
 
-Each test sends a 5 s command between stretches of TV through Ground Control's own code in real time just like a kiosk does.
+We replayed a five-second command with TV audio before and after it, using 80 ms chunks. The times include any backlog that would build up as audio arrives. The speaker check tables measure individual model calls. All times exclude model loading.
 
-- **Recognition** is the time to check a voice. It runs while the user talks and holds nothing up. If the wake word is clear, the speaker is known before the user says anything.
+- **Recognition** measures the processing time to identify the speaker from the command when the wake word is too short to identify them. A clear wake word can identify the speaker before the command starts.
 - **Trimming** is the time to decide the command is over once the user stops. The command ends there no matter what the TV is doing.
 - **Wake Word Verifier** is the time to check that the wake word was said. It runs once 0.3 seconds into the command while the command's first audio is still held for the voice check. It adds nothing at the end of the command.
 - **Wake Word Aligner** is the time to find where the wake word ends. It runs once about a second into the command while the command's first audio is still held for the voice check. It adds nothing at the end of the command.
 - **Isolation** runs once the command ends. On a CPU it uses a version of the model made for the CPU (LSTMs in 8 bits). That version is twice as fast and gives nearly identical results.
-- **All features** is the delay at the end of each command from Trimming and then Isolation.
-- On an N100, Ground Control uses the Light model by default. Accurate keeps up with one kiosk at a time, but Isolation takes about 3 s with it.
-- On a Pi 4, use the Light model. Accurate needs more CPU than a Pi 4 has, so everything runs late. Isolation needs Accurate and takes about 13 s there.
+- **End of command** is the sum of the Trimming and Isolation times before rounding. It excludes the wait for enough audio to decide that speech has ended.
+- On a Pi 4, use Light. A one-second Accurate check took about 300 ms, longer than the 200 ms between checks.
 
 The Accurate model makes the fewest mix-ups between people and with TV voices. The Light model uses about a third of the CPU. With Light, a TV voice cutting in ends the command about a second later. Ground Control picks Accurate on an NVIDIA GPU, an Apple M-series chip or an x86 CPU with more than 4 cores. It picks Light on other ARM CPUs and smaller x86 CPUs like the N100. You can change it under **Settings > Voice Match** without re-enrolling anyone.
 
@@ -179,7 +201,7 @@ These tables show how long Ground Control takes for one camera look.
 
 #### CPU
 
-| | Raspberry Pi 4 | Intel N100 | i9-13900H | MacBook Pro M5 |
+| | Raspberry Pi 4 | Intel N100 | i9-13900H | MacBook Pro (M5 Pro) |
 |---|---|---|---|---|
 | Vision models | Light | Light, Accurate recognition | Light, Accurate recognition | Light, Accurate recognition |
 | Face Detection | 361 ms | 80 ms | 18 ms | 18 ms |

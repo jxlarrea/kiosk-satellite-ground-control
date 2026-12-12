@@ -156,7 +156,7 @@ Even in the CUDA image it always runs on the CPU:
 | Machine | Time per command |
 | --- | --- |
 | Fast x86 CPU | About 4 ms |
-| MacBook Pro M5, in Docker | About 10 ms |
+| MacBook Pro with an M5 Pro in Docker Desktop | About 10 ms |
 | Intel N100 | About 15 ms |
 | Raspberry Pi 4 | About 50 ms |
 
@@ -170,17 +170,20 @@ A session's page shows where the wake word ended under **Steps**.
 
 ## Isolation
 
-Trimming cuts other voices out between the user's words. Isolation uses the user's voiceprint to also remove them where they talk over the user. It runs on the whole turn once the user stops talking, so it adds a wait to each command:
+Trimming cuts other voices out between the user's words. Isolation uses the user's voiceprint to remove other voices even when they overlap. It runs on the whole turn once the user stops talking. These times cover Isolation alone for a five-second command.
 
-| Machine | Wait per command |
+| Machine | Time for Isolation |
 | --- | --- |
-| NVIDIA GPU | Under a tenth of a second |
+| NVIDIA GB10 | 59 ms with `KEEP_GPU_MEMORY=true`, about 90 ms without it |
+| NVIDIA RTX 4000 SFF Ada | 60 ms |
+| NVIDIA RTX 3050 | 120 ms |
 | AMD GPU with the [Vulkan image](installation.md#amd-gpu) | Depends on the GPU |
-| Fast x86 CPU | About half a second |
-| Intel N100 | About 3 seconds |
+| Intel i9-13900H | 465 ms |
+| MacBook Pro with an M5 Pro in Docker Desktop | 379 ms |
+| Intel N100 | 2.55 s |
 | Raspberry Pi 4 | Too slow |
 
-On a CPU, Isolation uses a version of the model made for the CPU. It is twice as fast and gives nearly identical results.
+For the total delay including Trimming, see [Performance Benchmarks](../README.md#performance-benchmarks). Isolation runs on the CPU even when you enable Intel GPU acceleration for speaker checks.
 
 Isolation needs:
 
@@ -203,6 +206,8 @@ In a conversation, a TV or video that sounds a little like the user can pass a v
 
 A follow-up reaches the assistant about a second later than it would without this, since the turn is held to its end.
 
+When Isolation returns speech, both comparisons use the same speaker check. In a two-turn replay, cleaning and scoring the follow-up took 65 ms instead of 75 ms on a GB10 and 363 ms instead of 375 ms on a MacBook Pro with an M5 Pro. These times exclude the wait for the user to finish speaking.
+
 When the session has heard no other voice, Isolation has nothing to remove and what it returns for the user's own follow-up can score lower than the follow-up did. The turn is then taken on the higher of the two scores, so a short "okay, thank you" in a quiet room is not left out.
 
 With Kiosk Satellite 2026.12.1 or later, the kiosk says when the assistant's answer plays. A held turn brings along the audio from just before it started, and that audio now stops where the answer ended. On a kiosk where the answer comes back through the microphone, the end of the answer no longer reaches the assistant in front of a follow-up.
@@ -219,6 +224,10 @@ While a turn is held for Isolation, a little silence is sent to keep the audio s
 | Light (ReDimNet2 B1) | A Raspberry Pi, Home Assistant Green, an Intel N100 or other small machines | About a third of the CPU. A TV voice cutting in ends the command about a second later. |
 
 Ground Control picks Accurate on an NVIDIA GPU, an Apple M-series chip or an x86 CPU with more than 4 cores. It picks Light on other ARM CPUs and smaller x86 CPUs. Changing the model rebuilds everyone's voiceprint from the kept enrollment audio in the background, so nobody records again. Kiosks keep using the current model until the rebuild is done.
+
+On a Pi 4, use Light. A one-second check averaged 94 ms with Light and 300 ms with Accurate. Accurate needs a check every 200 ms.
+
+On an Intel N100, you can speed up Accurate checks with the [CPU](installation.md#cpu) or [Intel GPU](installation.md#intel-gpu) settings. Isolation still takes about 2.55 seconds for a five-second command.
 
 ## Settings
 
