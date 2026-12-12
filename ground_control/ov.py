@@ -2,9 +2,8 @@
 
 In that image the vision models run through OpenVINO on an Intel GPU, where
 a look takes a fraction of its time on the CPU: 64 ms to 25 ms on an Iris Xe
-and 284 ms to 81 ms on an Intel N100. The speaker models, the Wake Word
-Aligner and Isolation stay in ONNX Runtime on the CPU, where they are as
-fast or faster.
+and 284 ms to 81 ms on an Intel N100. With OPENVINO_VOICE, one-second
+Accurate speaker checks also run on the GPU, in full precision.
 
 Isolation was tried on the GPU and left out. On an Iris Xe a 5 s command
 took 0.8 s against 0.6 s for the model made for the CPU. The GPU needs the
@@ -15,15 +14,15 @@ look that came in while a command was cleaned waited until it was done.
 The GPU plugin gave wrong results and took half a minute for a first run
 with the models' own changing input shapes, so each model is compiled for the
 exact shape it is run with, once for each shape. A compiled model is cached
-in the data folder: compiling takes 1 to 5 seconds the first time and a
-fraction of a second after that.
+in the data folder. Initial compilation takes 1 to 5 seconds for a vision
+model and up to 18 seconds for the Accurate speaker model on the N100.
 
 Compiling also leaves about 0.4 GB behind in the process for each model and
 shape, which nothing gives back. Loading from the cache doesn't. So a model
 that isn't in the cache yet is compiled in a process of its own first, which
 fills the cache and ends. It is then loaded here from the cache.
 
-Everything runs in half precision, which is 1.3 to 2 times faster than full
+Vision runs in half precision, which is 1.3 to 2 times faster than full
 precision there. The models' outputs match the CPU's to a cosine of 0.9998 or
 better. On the 2,357 frames of the kiosk test set, 6 read differently from
 the CPU, each one a face or a hand whose score sits on its threshold.
@@ -118,9 +117,9 @@ class Model:
     model through one thread (``engine.GpuThread``).
     """
 
-    def __init__(self, path: Path, device: str, cache_dir: Path, shapes: int = 1) -> None:
+    def __init__(self, path: Path, device: str, cache_dir: Path, shapes: int = 1, *, precision: str = PRECISION) -> None:
         self.path, self.device = path, device
-        self._config = {"INFERENCE_PRECISION_HINT": PRECISION, "PERFORMANCE_HINT": "LATENCY", "CACHE_DIR": str(cache_dir)}
+        self._config = {"INFERENCE_PRECISION_HINT": precision, "PERFORMANCE_HINT": "LATENCY", "CACHE_DIR": str(cache_dir)}
         self._cache_dir = cache_dir
         self._model = core().read_model(str(path))
         self.inputs = [i.get_any_name() for i in self._model.inputs]
@@ -203,8 +202,8 @@ class Gpu:
         self.cache_dir = cache_dir
         cache_dir.mkdir(parents=True, exist_ok=True)
 
-    def model(self, path: Path, shapes: int = 1) -> Model:
-        return Model(path, self.device, self.cache_dir, shapes)
+    def model(self, path: Path, shapes: int = 1, *, precision: str = PRECISION) -> Model:
+        return Model(path, self.device, self.cache_dir, shapes, precision=precision)
 
 
 def _compile(job: dict[str, Any]) -> None:

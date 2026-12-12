@@ -58,6 +58,14 @@ SPEAKER_MODELS: dict[str, SpeakerModel] = {
 VAD_FILE = "silero_vad.onnx"
 VAD_SHA256 = "2623a2953f6ff3d2c1e61740c6cdb7168133479b267dfef114a4a3cc5bdd788f"
 
+# The CPU variants use the original weights. Keep the model keys and voiceprints
+# when switching between images. See tools/optimize_voice_models.py.
+CPU_SHA256 = {
+    VAD_FILE: "10a0f578cba4b6d291b33bd9f96d184536505dfe6ee664a35d15dbae080f3f5e",
+    "redimnet2_b1.onnx": "eed0f54c70710482dd614b634d5afadce39d60e37053e7d876927b859b80a459",
+    "redimnet2_b3_multi.onnx": "9657343d15bb400caa55b9addfc9d25a4051d6983815d38528dfe29404aba1b2",
+}
+
 ISOLATOR_FILE = "voice_isolator.onnx"
 ISOLATOR_SHA256 = "9eea47dd801e1fac10cf703c5f82d432985a6abb7afc2daed6261f0aa6092341"
 ISOLATOR_CPU_FILE = "voice_isolator_cpu.onnx"
@@ -173,8 +181,10 @@ def default_model_key(machine: str, cpus: int, cuda: bool = False, apple: bool =
     return "accurate" if cpus > 4 else "light"
 
 
-def verified_path(models_dir: Path, file: str, sha256: str) -> Path:
+def verified_path(models_dir: Path, file: str, sha256: str, *, cpu: bool = False) -> Path:
     """The model file, checked against its pinned hash."""
+    if cpu and file in CPU_SHA256 and (models_dir / "cpu" / file).is_file():
+        models_dir, sha256 = models_dir / "cpu", CPU_SHA256[file]
     path = models_dir / file
     if not path.is_file():
         raise FileNotFoundError(f"model {file} not found in {models_dir}")

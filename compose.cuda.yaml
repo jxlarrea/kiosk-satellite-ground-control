@@ -30,7 +30,7 @@ services:
       # KEEP_AUDIO: "true"   # keep each session's audio
       # PORT: 10900
       # MDNS_ADDRESS: 192.168.1.20  # advertise this address instead of the main network's
-      # KEEP_GPU_MEMORY: "false"  # Isolation and the vision models keep their GPU memory: faster, about 1 GB more held
+      # KEEP_GPU_MEMORY: "false"  # Keep extra GPU buffers for voice and vision models, about 1.1 GB more
     volumes:
       - ground-control:/data
     deploy:

@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -31,6 +32,9 @@ from .session import Session, SessionConfig
 from .faces import Faces
 from .sessions import SessionStore
 from .vad import VadModel
+
+if TYPE_CHECKING:
+    from .follow import Follow
 
 _LOG = logging.getLogger(__name__)
 
@@ -59,7 +63,12 @@ class GroundControl:
         self.cfg = cfg
         self.app_path: str | None = None
         """As a Home Assistant app, its page there (``/app/<slug>``, ``/hassio/ingress/<slug>`` before Home Assistant 2026.2)."""
-        self.vad = VadModel(verified_path(cfg.models_dir, VAD_FILE, VAD_SHA256))
+        machine = platform.machine().lower()
+        cpu = not (cfg.cuda or cfg.vulkan) and platform.system() == "Linux"
+        self._cpu_models = cpu and not cfg.openvino and machine in ("aarch64", "arm64") and not apple_silicon()
+        self._flush_denormals = cfg.flush_denormals and cpu and machine in ("amd64", "x86_64")
+        self.vad = VadModel(verified_path(cfg.models_dir, VAD_FILE, VAD_SHA256, cpu=self._cpu_models),
+                            flush_denormals=self._flush_denormals)
         self.people = People(cfg.data_dir, self.vad)
         self.faces = Faces(cfg.data_dir)
         self.at_kiosk: dict[str, str | None] = {}
@@ -544,10 +553,16 @@ class GroundControl:
     def _load(self, key: str) -> Embedder:
         if key not in self._embedders:
             m = SPEAKER_MODELS[key]
-            path = verified_path(self.cfg.models_dir, m.file, m.sha256)
+            intel = self._openvino is not None and self.cfg.openvino_voice and key == "accurate"
+            path = verified_path(self.cfg.models_dir, m.file, m.sha256, cpu=self._cpu_models)
             self._embedders[key] = Embedder(path, threads=self.cfg.threads, use_cuda=self.cfg.cuda,
+                                            keep_memory=self.cfg.keep_gpu_memory,
+                                            flush_denormals=self._flush_denormals,
+                                            openvino=self._openvino.model(path, precision="f32") if intel else None,
                                             remote=self._vulkan.model(path) if self._vulkan is not None else None)
             where = "the GPU" if self._embedders[key].on_gpu else "the CPU"
+            if intel:
+                where = "the Intel GPU for one-second windows and the CPU for other lengths"
             _LOG.info("%s model loaded on %s", m.label, where)
         return self._embedders[key]
 

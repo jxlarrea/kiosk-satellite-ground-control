@@ -13,13 +13,15 @@ Variable             Meaning                                      Default
 ``MODEL``            ``accurate``, ``light`` or ``auto``          ``auto``
 ``THREADS``          threads per inference                        half the CPUs, 1 to 4
 ``CUDA``             run the speaker model on an NVIDIA GPU       ``false``
-``KEEP_GPU_MEMORY``  Isolation and the vision models keep         ``false``
-                     their GPU memory between runs: faster,
+``KEEP_GPU_MEMORY``  keep CUDA buffers for voice and vision       ``false``
+                     models between runs for faster inference,
                      about 1 GB more held
 ``OPENVINO``         run the vision models on an Intel GPU        ``false``, ``true`` in the
                      with OpenVINO                                OpenVINO image
 ``OPENVINO_DEVICE``  the GPU OpenVINO uses, such as ``GPU.1``     ``GPU``
                      for a second one
+``OPENVINO_VOICE``   one-second Accurate checks on the Intel GPU  ``false``
+``FLUSH_DENORMALS``  treat subnormal numbers as zero on x86 CPUs  ``false``
 ``VULKAN``           run Isolation on a GPU through Vulkan,       ``false``, ``true`` in the
                      such as an AMD one                           Vulkan image
 ``VULKAN_DEVICE``    part of the name of the GPU Vulkan uses,     the first GPU
@@ -75,6 +77,8 @@ class Config:
     vulkan: bool = False
     vulkan_device: str = ""
     ha_token: str | None = None
+    openvino_voice: bool = False
+    flush_denormals: bool = False
 
 
 def _bool(value: object) -> bool:
@@ -131,6 +135,8 @@ def load() -> Config:
         update_check=_bool(get("UPDATE_CHECK", "true")) and not os.environ.get("SUPERVISOR_TOKEN"),
         keep_gpu_memory=_bool(get("KEEP_GPU_MEMORY", "false")),
         openvino=openvino,
+        openvino_voice=_bool(get("OPENVINO_VOICE", "false")),
+        flush_denormals=_bool(get("FLUSH_DENORMALS", "false")),
         openvino_device=str(get("OPENVINO_DEVICE", "GPU")).strip() or "GPU",
         vulkan=vulkan,
         vulkan_device=str(get("VULKAN_DEVICE", "") or "").strip(),

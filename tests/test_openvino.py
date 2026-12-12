@@ -1,4 +1,4 @@
-"""The OpenVINO image's backend: the vision models on an Intel GPU.
+"""OpenVINO inference for vision and one-second Accurate speaker checks.
 
 These run OpenVINO on its CPU device, which every machine has. The code path
 is the one the GPU takes: a model compiled for each input shape.
@@ -55,7 +55,7 @@ def test_the_vision_models_give_what_they_give_on_the_cpu(both):
         x = ((rng.integers(0, 256, shape) - 127.5) / 128.0).astype(np.float32)
         got, want = there.face._run(x), here.face._run(x)
         assert len(got) == len(want) == 9
-        assert all(a.shape == b.shape and cosine(a, b) > 0.999 for a, b in zip(got, want))
+        assert all(a.shape == b.shape and cosine(a, b) > 0.999 for a, b in zip(got, want, strict=True))
     x = (rng.integers(0, 256, (1, 3, 480, 640)) / 255.0).astype(np.float32)
     assert cosine(there.hand._ov.run({there.hand._input: x})[0], here.hand.session.run(None, {here.hand._input: x})[0]) > 0.999
     crop = rng.integers(0, 256, (112, 112, 3)).astype(np.uint8)
@@ -104,3 +104,36 @@ def test_without_a_gpu_the_openvino_image_stops_with_the_reason(cfg):
     cfg.openvino, cfg.openvino_device = True, "GPU.9"
     with pytest.raises(ov.Unavailable, match="OpenVINO can't start"):
         GroundControl(cfg)
+
+
+def test_accurate_uses_one_full_precision_request_only_for_exact_seconds(cfg):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from ground_control.engine import Embedder
+    from ground_control.models import SPEAKER_MODELS
+
+    cfg.openvino, cfg.openvino_voice, cfg.openvino_device = True, True, "CPU"
+    vm = GroundControl(cfg)
+    path = MODELS / SPEAKER_MODELS["accurate"].file
+    cpu = Embedder(path, threads=cfg.threads)
+    try:
+        model = vm.active._ov
+        assert model._config["INFERENCE_PRECISION_HINT"] == "f32"
+        vision = vm._openvino.model(path)
+        shape = {"waveform": (1, 16000)}
+        assert vision._config["INFERENCE_PRECISION_HINT"] == "f16"
+        assert model._marker(shape) != vision._marker(shape)
+        assert vm._load("light")._ov is None
+        rng = np.random.default_rng(42)
+        clips = [rng.normal(0, 0.1, n).astype(np.float32) for n in (16000, 16000, 16000, 18000, 24000)]
+        with ThreadPoolExecutor(3) as pool:
+            values = list(pool.map(vm.active.embed, clips))
+        for x, value in zip(clips, values, strict=True):
+            if len(x) == 16000:
+                np.testing.assert_allclose(value, cpu.embed(x), rtol=0, atol=1e-5)
+            else:
+                np.testing.assert_array_equal(value, cpu.embed(x))
+        assert list(model._compiled) == [((1, 16000),)]
+    finally:
+        cpu.close()
+        vm.close()

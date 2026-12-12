@@ -62,6 +62,7 @@ class Isolator:
             return
         so = session_options(threads)
         so.log_severity_level = 3
+        so.enable_cpu_mem_arena = not use_cuda
         # A thread of its own, not the speaker model's: voice checks go on
         # while a turn is cleaned. Two turns that end together are cleaned one
         # after the other, so the GPU never holds the memory of both.
@@ -75,6 +76,9 @@ class Isolator:
         self.keeps_memory = self.on_gpu and keep_memory
         # Without keep_memory, each command's GPU memory goes back after it.
         self._run_options = run_options(self.on_gpu and not self.keeps_memory)
+        if not self.on_gpu:
+            # Reuse CPU buffers inside one run and release unused blocks afterward.
+            self._run_options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0")
         meta = self.session.get_modelmeta().custom_metadata_map
         self.version = meta.get("version", "unknown")
         """From the model's metadata, with its copyright and license."""

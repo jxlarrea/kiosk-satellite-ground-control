@@ -215,7 +215,7 @@ These numbers use the CUDA image with CUDA 12 on the RTX 3050 and the RTX 4000 a
 | **All features** | **81 ms** | **25 ms** |
 | Looks a second | 12.4 | 40.4 |
 
-These numbers use the OpenVINO image, which runs the vision models on the machine's Intel GPU. The models are the same defaults as on the CPU. With every model on Accurate, a look takes 409 ms on the N100 and 102 ms on the Iris Xe. Most of that is Accurate Hand Gestures, at 314 ms and 75 ms. Voice Match runs on the CPU in this image, so its numbers are the CPU table's. See [Intel GPU](docs/installation.md#intel-gpu).
+These numbers use the OpenVINO image, which runs the vision models on the machine's Intel GPU. The models are the same defaults as on the CPU. With every model on Accurate, a look takes 409 ms on the N100 and 102 ms on the Iris Xe. Most of that is Accurate Hand Gestures, at 314 ms and 75 ms. Voice Match uses the CPU by default. Set `OPENVINO_VOICE=true` to run one-second Accurate speaker checks on the Intel GPU. See [Intel GPU](docs/installation.md#intel-gpu).
 
 #### GPU Memory
 
@@ -273,7 +273,7 @@ Use the Docker container to run Ground Control on a machine other than Home Assi
 |---|---|---|
 | CPU | `latest` | Everything on the CPU of an amd64 or arm64 machine. |
 | NVIDIA GPU (CUDA) | `cuda` | Everything on an NVIDIA GPU. |
-| Intel GPU (OpenVINO) | `openvino` | Vision Match on an Intel GPU and Voice Match on the CPU. |
+| Intel GPU (OpenVINO) | `openvino` | Vision Match on an Intel GPU. Optional GPU acceleration for Accurate voice checks. |
 | AMD GPU (Vulkan) | `vulkan` | Each model on an AMD GPU when it is faster there than on the CPU. |
 
 In every command below, `HA_URL` is your Home Assistant address. Kiosks sign in with the Home Assistant token they already have and Ground Control checks that token against Home Assistant. You also log in through `HA_URL` in your browser, so use an address your browser can open. Avoid one that only works inside Docker.

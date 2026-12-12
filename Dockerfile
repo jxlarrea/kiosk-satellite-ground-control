@@ -27,6 +27,10 @@ COPY models/silero_vad.onnx models/redimnet2_b3_multi.onnx models/redimnet2_b1.o
      models/scrfd_2.5g.onnx models/scrfd_10g.onnx models/yolov10n_gestures.onnx \
      models/yolov10x_gestures.onnx models/arcface_w600k_mbf.onnx models/arcface_w600k_r50.onnx \
      models/*.LICENSE.md ./models/
+# Include the extra CPU graphs only on ARM64.
+ARG TARGETARCH
+RUN --mount=type=bind,source=models/cpu,target=/cpu-models \
+    if [ "$TARGETARCH" = arm64 ]; then cp -r /cpu-models ./models/cpu; fi
 
 VOLUME /data
 EXPOSE 10900

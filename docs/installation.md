@@ -61,7 +61,7 @@ There is an image for each kind of machine:
 | --- | --- | --- |
 | [CPU](#cpu) | `latest` | Everything on the CPU of an amd64 or arm64 machine. |
 | [NVIDIA GPU (CUDA)](#nvidia-gpu) | `cuda` | Everything on an NVIDIA GPU. |
-| [Intel GPU (OpenVINO)](#intel-gpu) | `openvino` | Vision Match on an Intel GPU and Voice Match on the CPU. |
+| [Intel GPU (OpenVINO)](#intel-gpu) | `openvino` | Vision Match on an Intel GPU. Optional GPU acceleration for Accurate voice checks. |
 | [AMD GPU (Vulkan)](#amd-gpu) | `vulkan` | Each model on an AMD GPU when it is faster there than on the CPU. |
 
 Docker Compose files are in the repository: [compose.yaml](../compose.yaml) for the CPU, [compose.cuda.yaml](../compose.cuda.yaml) for an NVIDIA GPU, [compose.openvino.yaml](../compose.openvino.yaml) for an Intel GPU and [compose.vulkan.yaml](../compose.vulkan.yaml) for an AMD GPU.
@@ -85,7 +85,9 @@ docker run -d --name ground-control --network host \
   -v ground-control:/data ghcr.io/jxlarrea/kiosk-satellite-ground-control
 ```
 
-The CPU image runs on any amd64 or arm64 machine. See [Choosing a Machine](#choosing-a-machine) for what each kind of CPU keeps up with.
+The CPU image runs on any amd64 or arm64 machine. On Linux ARM64, including a Raspberry Pi 4, the image includes faster versions of the speech detector and both speaker models. They use the same weights and existing voiceprints. Apple Silicon uses the original models.
+
+On an Intel N100 with the Accurate speaker model, try `FLUSH_DENORMALS=true`. This reduced the median time for a one-second check from 119 ms to 67 ms. The improvement for Light was small. This setting changes how ONNX Runtime handles extremely small floating-point values and can affect other calculations on the same threads. It's off by default. Restart the container to change it. See [Choosing a Machine](#choosing-a-machine) for what each kind of CPU keeps up with.
 
 ### NVIDIA GPU
 
@@ -120,7 +122,7 @@ This table shows how much GPU memory the CUDA image uses with the Accurate speak
 
 Ground Control keeps the first two amounts for as long as it runs. While a command runs, it needs up to 0.3 GB more. With Isolation, a command of 10 seconds or longer needs up to 0.8 GB more. That memory is freed once the command is done. Commands that end at the same moment are cleaned one after the other, so the total never goes above that. If the GPU is shared with an LLM or speech-to-text, leave that much free for Ground Control.
 
-If the GPU has memory to spare, set `KEEP_GPU_MEMORY` to `true`. Isolation then keeps about 0.75 GB more memory between commands. Each command is done about 0.03 s sooner on a GB10 and 0.01 s sooner on an RTX 4000. Vision Match's models keep about 0.25 GB more between looks. A look with every feature then takes 17 ms instead of 31 ms on a GB10 and 17 ms instead of 21 ms on an RTX 4000.
+If the GPU has memory to spare, set `KEEP_GPU_MEMORY` to `true`. The speaker model then keeps buffers for 1.5-second and 4-second windows as well as the usual one-second window. This used about 77 MiB more on a GB10 with Accurate. Isolation keeps about 0.75 GB more memory between commands. Each command is done about 0.03 s sooner on a GB10 and 0.01 s sooner on an RTX 4000. Vision Match's models keep about 0.25 GB more between looks. A look with every feature then takes 17 ms instead of 31 ms on a GB10 and 17 ms instead of 21 ms on an RTX 4000.
 
 ### Intel GPU
 
@@ -132,7 +134,11 @@ docker run -d --name ground-control --network host --device /dev/dri \
   -v ground-control:/data ghcr.io/jxlarrea/kiosk-satellite-ground-control:openvino
 ```
 
-The OpenVINO image runs Vision Match's models on an Intel GPU with OpenVINO. A look takes a fraction of its time on the CPU (see [Performance Benchmarks](../README.md#performance-benchmarks)). Voice Match runs on the CPU as in the CPU image: the speaker models, the Wake Word Aligner and Isolation are as fast or faster there.
+The OpenVINO image runs Vision Match's models on an Intel GPU with OpenVINO. A look takes a fraction of its time on the CPU (see [Performance Benchmarks](../README.md#performance-benchmarks)). Voice Match uses the CPU by default.
+
+For the Accurate speaker model, set `OPENVINO_VOICE=true` to run one-second windows on the Intel GPU in full precision. On an N100, the median time per check fell from 119 ms to 45 ms. The first load can take about 18 seconds to compile the model. Later starts use the cache in the data folder. The GPU is shared with Vision Match. Light, other window lengths, Isolation, the Wake Word Aligner and the Wake Word Verifier still use the CPU.
+
+The N100 defaults to Light. To use Accurate, choose it under **Settings > Voice Match**. You can also try `FLUSH_DENORMALS=true` for CPU inference. Measure each option separately because both can speed up the same work.
 
 The OpenVINO image needs:
 
@@ -142,7 +148,7 @@ The OpenVINO image needs:
 
 The vision models take about 0.3 GB of memory on the GPU, or 0.5 GB with every model on Accurate. An integrated GPU takes that from the machine's own memory.
 
-Each model is compiled for the GPU the first time it runs, which takes a few seconds. The compiled models are kept in the `openvino` folder of the data volume, so later starts load them in under a second. The folder takes about 0.1 GB and can be deleted at any time.
+Each vision model takes a few seconds to compile the first time it runs on the GPU. The compiled models are kept in the `openvino` folder of the data volume, so later starts load them in under a second. The folder takes about 0.1 GB and can be deleted at any time.
 
 The OpenVINO image runs Vision Match on the GPU or not at all. If it can't use the GPU, it stops and logs a line that starts with `OpenVINO can't start`. The line gives the reason. For example, no GPU is visible to the container or the GPU isn't an Intel one. With more than one GPU in the machine, pass only the Intel GPU's render device, such as `--device /dev/dri/renderD128`, or set `OPENVINO_DEVICE` to the one to use, such as `GPU.1`.
 
@@ -257,9 +263,11 @@ Set `HA_TOKEN` to a long-lived access token to open the web app without logging 
 | `MDNS_ADDRESS` | the main network's | The address kiosks get. See [Kiosks on Another Network](kiosks.md#kiosks-on-another-network). |
 | `DATA_DIR` | `/data` | Where people, voiceprints, faces, kiosks and sessions are stored. |
 | `UPDATE_CHECK` | `true` | Look for a new Ground Control version on GitHub every 12 hours and show it on Overview. |
+| `FLUSH_DENORMALS` | `false` | Linux x86-64 CPU and OpenVINO images. Treat subnormal numbers as zero. See [CPU](#cpu). |
+| `OPENVINO_VOICE` | `false` | OpenVINO image only. Run one-second Accurate speaker windows on the Intel GPU in full precision. |
 | `OPENVINO_DEVICE` | `GPU` | OpenVINO image only. The GPU to use when the machine has more than one, such as `GPU.1`. See [Intel GPU](#intel-gpu). |
 | `VULKAN_DEVICE` | the first GPU | Vulkan image only. Part of the name of the GPU to use when the machine has more than one, such as `Radeon RX`. See [AMD GPU](#amd-gpu). |
-| `KEEP_GPU_MEMORY` | `false` | CUDA image only. Isolation and the vision models keep their GPU memory between runs instead of handing it back. See [GPU Memory](#gpu-memory). |
+| `KEEP_GPU_MEMORY` | `false` | CUDA image only. Keep extra GPU memory for the speaker model, Isolation and Vision Match between runs. See [GPU Memory](#gpu-memory). |
 
 ## Updating
 

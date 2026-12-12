@@ -25,11 +25,13 @@ services:
       # HA_TOKEN: YOUR_LONG_LIVED_TOKEN
       # Optional, with their defaults:
       # MODEL: auto          # accurate, light or auto (Accurate on a CPU with more than 4 cores)
+      # FLUSH_DENORMALS: "false"  # Optional CPU speedup for Accurate on Linux x86-64
       # THREADS: 0           # threads per check, 0 is half the CPUs up to 4
       # KEEP_DAYS: 7         # days saved sessions are kept
       # KEEP_AUDIO: "true"   # keep each session's audio
       # PORT: 10900
       # MDNS_ADDRESS: 192.168.1.20  # advertise this address instead of the main network's
+      # OPENVINO_VOICE: "false"  # Run one-second Accurate speaker checks on the Intel GPU
       # OPENVINO_DEVICE: GPU        # the GPU to use, GPU.1 for a second one
     volumes:
       - ground-control:/data

@@ -36,12 +36,9 @@ and 180 ms with CUDA 12, so one shared session switching between lengths
 would add that to the checks and to the end of each command. Longer windows,
 such as enrollment audio, share one session."""
 
-KEEPS_MEMORY_S = 1.0
-"""The one window length whose session keeps its GPU memory between runs: the
-voice checks, which run up to five times a second while someone talks. Every
-other length hands its memory back after each run, for about 1 ms more. With
-that, a speaker model takes about 0.6 GB of GPU memory, a quarter of what its
-sessions grow to when each keeps the memory of its busiest moment."""
+KEEPS_MEMORY_S = (1.0, 1.5, 4.0)
+"""CUDA keeps buffers for frequent voice checks. With KEEP_GPU_MEMORY it
+also keeps the buffers for short answers and enrollment windows."""
 
 LEAN_CUDA = {"arena_extend_strategy": "kSameAsRequested", "cudnn_conv_use_max_workspace": "0"}
 """Keeps a GPU session from taking more memory than its runs ask for, at the same speed."""
@@ -170,11 +167,13 @@ class GpuThread:
             self._pool.shutdown(wait=False)
 
 
-def session_options(threads: int) -> ort.SessionOptions:
+def session_options(threads: int, *, flush_denormals: bool = False) -> ort.SessionOptions:
     so = ort.SessionOptions()
     so.intra_op_num_threads = max(1, threads)
     so.inter_op_num_threads = 1
     so.enable_cpu_mem_arena = False
+    if flush_denormals:
+        so.add_session_config_entry("session.set_denormal_as_zero", "1")
     # ONNX Runtime's worker threads spin for work after a run, for longer
     # than the 0.2 s between two voice checks. While someone talked, that
     # took about three cores with four threads, ten times what the checks
@@ -188,15 +187,17 @@ def session_options(threads: int) -> ort.SessionOptions:
 class Embedder:
     """One speaker model. Thread safe: onnxruntime sessions can run concurrently."""
 
-    def __init__(self, path: Path, threads: int = 1, use_cuda: bool = False, remote: Any = None) -> None:
+    def __init__(self, path: Path, threads: int = 1, use_cuda: bool = False, remote: Any = None, *,
+                 keep_memory: bool = False, openvino: Any = None, flush_denormals: bool = False) -> None:
         """``remote``: the model in the Vulkan image (``vulkan.Remote``), which
         runs on the GPU in a helper process or here on the CPU, in place of a session."""
         self._remote = remote
+        self._ov = openvino
         if remote is not None:
             self._gpu = GpuThread(False, "gpu-speaker")
             self.session, self._own, self.on_gpu = None, {}, remote.on_gpu
             self._input, self._rank = remote.inputs[0], remote.ranks[0]
-            self._keeps_memory, self._hand_back = 0, None
+            self._keeps_memory, self._hand_back = set(), None
             self._lock = threading.Lock()
             self.calls = 0
             self.dim = int(self.embed(np.zeros(16000, dtype=np.float32)).shape[0])
@@ -206,7 +207,7 @@ class Embedder:
                     self.embed(np.zeros(int(sec * 16000), dtype=np.float32))
             self.calls = 0
             return
-        so = session_options(threads)
+        so = session_options(threads, flush_denormals=flush_denormals)
         so.log_severity_level = 3  # the frontend's CPU fallback nodes are expected
         self._gpu = GpuThread(use_cuda, "gpu-speaker")
         try:
@@ -220,8 +221,11 @@ class Embedder:
         except BaseException:
             self._gpu.close()
             raise
-        self._keeps_memory = int(KEEPS_MEMORY_S * 16000)
+        kept = KEEPS_MEMORY_S if keep_memory else (1.0,)
+        self._keeps_memory = {int(s * 16000) for s in kept}
         self._hand_back = run_options(self.on_gpu)
+        if self._ov is not None:
+            self.on_gpu = True
         inp = self.session.get_inputs()[0]
         self._input = inp.name
         self._rank = len(inp.shape)
@@ -246,6 +250,7 @@ class Embedder:
         lengths stay few and the common ones have sessions of their own. The
         CPU path gets the same windows.
         """
+        use_ov = self._ov is not None and len(audio) == 16000
         step = QUANTUM
         if len(audio) >= step:
             audio = audio[len(audio) - (len(audio) // step) * step:]
@@ -258,7 +263,12 @@ class Embedder:
         session = self._own.get(n, self.session)
         if self._remote is not None:
             e = self._remote.run({self._input: x})[0][0]
-        elif n == self._keeps_memory and n in self._own:
+        elif use_ov:
+            # All callers share one fixed-shape OpenVINO request. Hold the
+            # lock until its output has been copied. Other lengths use ORT.
+            with self._lock:
+                e = self._ov.run({self._ov.inputs[0]: x})[0][0]
+        elif n in self._keeps_memory and n in self._own:
             e = self._gpu(session.run, None, {self._input: x})[0][0]
         else:
             e = self._gpu(session.run, None, {self._input: x}, self._hand_back)[0][0]

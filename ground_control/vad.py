@@ -20,8 +20,12 @@ CONTEXT = 64
 
 
 class VadModel:
-    def __init__(self, path: Path) -> None:
-        self.session = ort.InferenceSession(str(path), session_options(1), providers=["CPUExecutionProvider"])
+    def __init__(self, path: Path, *, flush_denormals: bool = False) -> None:
+        # This is the service's first ORT session. ORT sets the floating-point
+        # mode when it creates that session, before the worker threads start.
+        options = session_options(1, flush_denormals=flush_denormals)
+        self.session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+        self.needs_rate = any(inp.name == "sr" for inp in self.session.get_inputs())
 
     def stream(self) -> VadStream:
         return VadStream(self)
@@ -44,9 +48,10 @@ class VadStream:
             chunk = self._pending[:FRAME]
             self._pending = self._pending[FRAME:]
             x = np.concatenate([self._context, chunk])[None, :]
-            out, self._state = self._model.session.run(
-                None, {"input": x, "state": self._state, "sr": self._sr}
-            )
+            feeds = {"input": x, "state": self._state}
+            if self._model.needs_rate:
+                feeds["sr"] = self._sr
+            out, self._state = self._model.session.run(None, feeds)
             self._context = chunk[-CONTEXT:]
             probs.append(float(out[0][0]))
         return probs

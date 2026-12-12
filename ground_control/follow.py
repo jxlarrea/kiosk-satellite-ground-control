@@ -1334,14 +1334,15 @@ class Follow:
                     # Isolation hears none of the user in it, as it now and then does with a short command
                     # of theirs: theirs if the turn as a whole reaches the line a turn starts on without
                     # all this. It then goes on as Trimming left it, as such a turn always has.
-                    score = self._turn_score(self._buf, self._base, start, end)
+                    score = float(self._ref @ self._turn_embedding(self._buf, self._base, start, end))
                     line = m_.other_threshold + self.cfg.next_turn_share * (m_.threshold - m_.other_threshold)
                 else:
                     # What Isolation kept is judged where it kept the most: its loudest second and a half.
                     la, lb = self._loudest(around, ctx, start, end)
-                    near_ = self._session_scores(around, ctx, la, lb)
+                    embedding = self._turn_embedding(around, ctx, la, lb)
+                    near_ = self._session_scores(embedding, la)
                     step.update(near_)
-                    score = max(self._turn_score(around, ctx, la, lb), near_.get("to_user", -1.0))
+                    score = max(float(self._ref @ embedding), near_.get("to_user", -1.0))
                     if "to_other" in near_:
                         score, line = score - near_["to_other"], self.cfg.judge_margin
                     else:
@@ -1366,7 +1367,7 @@ class Follow:
         elif judge:
             # No answer from Isolation to judge it on: the line a later turn starts on without it.
             m = self.model
-            score = self._turn_score(self._buf, self._base, start, end)
+            score = float(self._ref @ self._turn_embedding(self._buf, self._base, start, end))
             line = m.other_threshold + self.cfg.next_turn_share * (m.threshold - m.other_threshold)
             self.timeline.append({"t": round(end / SR, 3), "kind": "judged", "score": round(score, 3), "line": round(line, 3),
                                   "left_out": score < line, "turn": self.turns})
@@ -1412,14 +1413,14 @@ class Follow:
         out = self.isolator.clean(np.concatenate([lead, self._audio(0, end)]), voiceprint)
         return out[len(lead) + ctx:]
 
-    def _turn_score(self, audio: np.ndarray, base: int, a: int, b: int) -> float:
-        """A turn scored as a whole against the voice being followed, with the
+    def _turn_embedding(self, audio: np.ndarray, base: int, a: int, b: int) -> np.ndarray:
+        """One embedding for every comparison of this turn, with the
         room around it as a short answer is (``_answer_audio``). ``audio`` is
         what is scored, starting at sample ``base``: what the kiosk heard or
         what Isolation made of it."""
         n = min(len(audio), max(int(self.cfg.answer_window_s * SR), -(-(b - a) // QUANTUM) * QUANTUM))
         lo = max(0, min((a + b) // 2 - n // 2 - base, len(audio) - n))
-        return float(self._ref @ self.embedder.embed(audio[lo:lo + n]))
+        return self.embedder.embed(audio[lo:lo + n])
 
     def _raw_scores(self, a: int, b: int) -> dict[str, float]:
         """The checks inside a held turn against the voices of this session, as the kiosk heard them."""
@@ -1488,13 +1489,10 @@ class Follow:
         best = int(starts[int(np.argmax(c[starts + n] - c[starts]))])
         return a + best, a + best + n
 
-    def _session_scores(self, audio: np.ndarray, base: int, a: int, b: int) -> dict[str, float]:
+    def _session_scores(self, e: np.ndarray, a: int) -> dict[str, float]:
         """What Isolation returned for a turn, against the voices of this
         session: the user as heard in the wake word and first turn, and the
         other voice as heard in the checks under the other-voice line."""
-        n = min(len(audio), max(int(self.cfg.answer_window_s * SR), -(-(b - a) // QUANTUM) * QUANTUM))
-        lo = max(0, min((a + b) // 2 - n // 2 - base, len(audio) - n))
-        e = self.embedder.embed(audio[lo:lo + n])
         out: dict[str, float] = {}
         u = self._session_user()
         if u is not None:

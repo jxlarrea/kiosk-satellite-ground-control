@@ -2,9 +2,8 @@
 #   docker build -f Dockerfile.openvino -t kiosk-satellite-ground-control:openvino .
 #   docker run --device /dev/dri ...
 #
-# The vision models run through OpenVINO on the Intel GPU. The speaker models,
-# the Wake Word Aligner and Isolation run in ONNX Runtime on the CPU as in the
-# CPU image, where they are as fast or faster.
+# Vision runs on the Intel GPU. OPENVINO_VOICE also enables full precision
+# one-second Accurate voice checks on that GPU.
 #
 # Ubuntu 26.04 has an Intel compute runtime (intel-opencl-icd) recent enough
 # for the GPUs of Core Ultra processors and Arc cards. Debian's is too old or
