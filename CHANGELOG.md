@@ -2,7 +2,7 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
-## Unreleased
+## v2026.12.8 - 2026-12-12
 
 ### Improvements
 - **Face light for dark faces.** Kiosk Satellite's new **Face light** setting turns on a soft screen light or the flashlight when a face is too dark to recognize. Ground Control asks for the light only when a face looks at the kiosk from close by, is dark and partly matches someone enrolled but still has no name after a second. Motion, someone passing by, a face far away and a guest never trigger it. The vision session shows when the light was turned on and keeps that frame.
