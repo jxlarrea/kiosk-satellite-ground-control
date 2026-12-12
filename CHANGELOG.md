@@ -5,6 +5,7 @@ All notable changes to Kiosk Satellite Ground Control are documented here.
 ## Unreleased
 
 ### Improvements
+- **Better recognition of quiet final S sounds.** The Wake Word Verifier accepts a softer final "s" in phrases like "Hey Jarvis" when the whole phrase meets the Strict setting's pronunciation threshold.
 - **Faster Voice Match on Linux ARM64.** Speech detection and speaker checks use less processing time on a Raspberry Pi 4. Existing voiceprints still work.
 - **Faster follow-ups with Isolation.** Voice Match checks the same speech window once when deciding whether to keep a follow-up. Isolation also reuses CPU memory while cleaning each command.
 - **Optional acceleration for Accurate.** Set `FLUSH_DENORMALS=true` for faster CPU checks on an Intel N100 or `OPENVINO_VOICE=true` in the OpenVINO image to run one-second checks on the Intel GPU.
@@ -12,6 +13,7 @@ All notable changes to Kiosk Satellite Ground Control are documented here.
 - **Updated Voice Match benchmarks.** The README and installation guide include new command timings for the Raspberry Pi 4, Intel N100, Core i9, M5 Pro and NVIDIA GB10.
 
 ### Fixes
+- **Fewer missed wake words before the chime.** The Wake Word Verifier could cut off the end of a short recording and reject a real wake word, especially the final "s" in "Hey Jarvis".
 - **Fewer false starts after the wake word.** A brief TV voice could end a command before you spoke. If Isolation returns near silence after a weak match, Ground Control checks the clip again before sending the original audio.
 - **Less TV speech before a command.** Isolation can now mute background audio before a recognized speaker's first command and recover a quiet ending on short commands.
 - **More accurate session playback.** With Trimming on, new recordings under **Sent to the assistant** include silence used to keep the stream open and finish each command.

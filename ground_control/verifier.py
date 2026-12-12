@@ -62,9 +62,10 @@ AFTER_S = 0.3
 before the word is over, so the check can't run on the audio before it alone."""
 MIN_BEFORE_S = 0.5
 """With less of the wake clip than this before the engine fired, there is nothing to judge by."""
+CLIP_LEAD_S = 2.0
+"""Kiosk Satellite requests this much microphone history before detection."""
 CLIP_TAIL_S = 0.4
-"""How far past the moment the engine fired a kiosk's wake clip runs, when the
-stream that follows doesn't start inside it."""
+"""The maximum time recorded after detection. A fast start can leave less."""
 END_BEFORE_S = 0.6
 """The wake word's last sound ends this long before the engine fired at the earliest."""
 
@@ -82,6 +83,9 @@ MIN_LAST = -2.2
 was said: its log-probability on the frames it was laid on. Real wake words
 reach -0.3 at the median and -0.9 or better 19 times in 20. Four "Ok Novu"
 said to a kiosk with "Ok Nova" reached -2.6 to -3.0."""
+MIN_FINAL_S = -3.0
+"""A quiet final /s/ still needs evidence of its own. Allow a weaker
+one only when the whole pronunciation meets the Strict gap threshold."""
 MIN_HEARD = -5.0
 """How clearly every sound of the word is heard, at least: the same for the
 least clear of them. On 4,596 real "Okay Nabu" from German, French and
@@ -373,15 +377,15 @@ class Verifier:
 
         ``fired``: where in the wake clip the engine fired, in samples, when
         the kiosk says. Otherwise it is where the stream starts in the clip.
-        A stream that doesn't start inside the clip began later, after a
-        chime: the clip then runs ``CLIP_TAIL_S`` past the moment the engine
-        fired by itself.
+        When the stream starts after a chime, only the wake clip contains
+        the end of the word. Use the kiosk's pre-detection history to
+        locate the trigger in that clip.
 
         ``min_gap``: the gap the wake word has to reach, ``STRICTNESS``'s for
         the strictness the kiosk is checked with.
 
-        On 357 real wake words from kiosks with vsWakeWord ("Hey Jarvis", "Ok
-        Nova"), 103 of them said over a video, 348 pass. Of 14 real sessions
+        Of 357 recorded wake words, including 103 spoken over a video,
+        349 pass at Lenient. Of 14 real sessions
         an engine fired on with no wake word in them, none does. Four of 153
         stretches of TV speech from the same kiosks do. Where microWakeWord
         fired on public recordings of "Okay Nabu", 1,496 of 1,578 from German
@@ -393,10 +397,22 @@ class Verifier:
         targets = self.pronunciations(phrase, language)
         if not targets:
             return None
+        pad = 0
         if fired is None:
             start = stream_start(anchor, head)
             if start >= len(anchor):
-                start, head = max(0, len(anchor) - int(CLIP_TAIL_S * SR)), head[:0]
+                # The chime separates these recordings. Assuming a full
+                # 400 ms tail can cut off the final consonant in a shorter
+                # clip. Complete the model's window with silence instead
+                # of using speech from after the chime.
+                head = head[:0]
+                lead, tail = int(CLIP_LEAD_S * SR), int(CLIP_TAIL_S * SR)
+                if lead <= len(anchor) <= lead + tail:
+                    start = lead
+                    pad = max(0, int(AFTER_S * SR) - (len(anchor) - start))
+                else:
+                    # Legacy clips or incomplete microphone history.
+                    start = max(0, len(anchor) - tail)
         else:
             start = max(0, min(int(fired), len(anchor)))
         a0 = max(0, start - int(BEFORE_S * SR))
@@ -405,12 +421,19 @@ class Verifier:
         # What came after the engine fired: the rest of the wake clip, then the stream past it.
         after = np.concatenate([anchor[start:], head[len(anchor) - start:]])[: int(AFTER_S * SR)]
         audio = np.concatenate([anchor[a0:start], after]).astype(np.float32)
-        found = self.score(audio, start - a0, targets)
+        found = self.score(np.pad(audio, (0, pad)) if pad else audio, start - a0, targets)
         if found is None:
             return None
         gap, sure, last, weakest, target, a, b, heard = found
+        # Keep synthetic silence out of speaker identification.
+        b = min(b, len(audio))
         stretch = audio[a:b] if b - a >= MIN_STRETCH_S * SR else None
-        said = gap >= min_gap and sure >= MIN_SURE and last >= MIN_LAST and weakest >= MIN_HEARD
+        last_needs = MIN_FINAL_S if target[-1] == "s" and gap >= STRICTNESS[5] else MIN_LAST
+        said = gap >= min_gap and sure >= MIN_SURE and last >= last_needs and weakest >= MIN_HEARD
+        _LOG.debug("wake check: trigger %.3f s, recorded tail %.3f s, padding %.3f s, "
+                   "gap %.3f/%s, sure %.3f/%s, last %.3f/%s, weakest %.3f/%s",
+                   start / SR, len(after) / SR, pad / SR, gap, min_gap, sure, MIN_SURE,
+                   last, last_needs, weakest, MIN_HEARD)
         return WakeWordCheck(said=said, gap=round(gap, 2), needs=min_gap, sure=round(sure, 2), last=round(last, 2),
-                             weakest=round(weakest, 2), phonemes="".join(target), heard=heard,
+                             last_needs=last_needs, weakest=round(weakest, 2), phonemes="".join(target), heard=heard,
                              ms=round((time.perf_counter() - t0) * 1000), stretch=stretch)

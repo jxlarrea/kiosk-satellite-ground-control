@@ -184,6 +184,32 @@ def test_b_and_v_count_for_each_other(model):
     assert model._alike("d") == [model.vocab["d"]] and model._alike("s") == [model.vocab["s"]]
 
 
+@pytest.mark.parametrize(("ending", "gap", "last", "sure", "weakest", "accepted", "needed"), [
+    ("s", -0.5, -3.0, -1.5, -5.0, True, -3.0),
+    ("s", -0.501, -2.6, -1.0, -2.6, False, -2.2),
+    ("s", -0.4, -3.001, -1.0, -3.001, False, -3.0),
+    ("s", -0.4, -2.6, -1.6, -2.6, False, -3.0),
+    ("s", -0.4, -2.6, -1.0, -5.1, False, -3.0),
+    ("z", -0.4, -2.6, -1.0, -2.6, False, -2.2),
+    ("ə", -0.4, -2.6, -1.0, -2.6, False, -2.2),
+])
+def test_only_a_close_match_can_have_a_quiet_final_s(
+    model, monkeypatch, ending, gap, last, sure, weakest, accepted, needed,
+):
+    # Use the best pronunciation, even if the spelling or another pronunciation differs.
+    monkeypatch.setattr(model, "pronunciations", lambda phrase, lang: [list("as"), list("az"), list("aə")])
+
+    def score(audio, fired, targets):
+        return gap, sure, last, weakest, ["a", ending], 0, len(audio), ""
+
+    monkeypatch.setattr(model, "score", score)
+    check = model.check(room(2.2), room(0.3, seed=2), "Custom")
+    assert check.said is accepted
+    assert check.last_needs == needed
+    assert check.needs == verifier.MIN_GAP
+    assert not model.check(room(2.2), room(0.3, seed=2), "Custom", min_gap=-0.3, fired=2 * SR).said
+
+
 @needs_espeak
 def test_a_stricter_check_asks_for_a_closer_fit(model):
     from ground_control.verifier import STRICTNESS
@@ -206,6 +232,41 @@ def test_a_stream_that_starts_after_the_wake_clip_is_left_out_of_the_check(model
     alone = model.check(clip, np.zeros(0, dtype=np.float32), "Okay Nabu", "en")
     found = model.check(clip, later[: int(0.3 * SR)], "Okay Nabu", "en")
     assert found.said and found.gap == alone.gap
+
+
+@pytest.mark.parametrize("tail_ms", [160, 200, 240, 300, 400])
+def test_a_chime_keeps_the_recorded_ending_and_excludes_later_speech(tail_ms):
+    """A kiosk keeps two seconds before detection and up to 400 ms after."""
+    clip = room(2.0 + tail_ms / 1000)
+    later = room(0.3, seed=2)
+    recorded = clip[9600:36800]  # 1.4 s before detection and up to 0.3 s after
+
+    class Capture(Verifier):
+        def __init__(self):
+            pass
+
+        def pronunciations(self, phrase, language):
+            return [list("heɪdʒɑɹvɪs")]
+
+        def score(self, audio, fired, targets):
+            assert fired == 22400
+            assert len(audio) == 27200
+            assert np.array_equal(audio[:len(recorded)], recorded)
+            assert not audio[len(recorded):].any()
+            return 0, 0, 0, 0, targets[0], 0, len(audio), ""
+
+    result = Capture().check(clip, later, "Hey Jarvis")
+    assert result.said
+    assert np.array_equal(result.stretch, recorded)
+
+
+@needs_espeak
+def test_short_wake_clip_with_overlap_uses_the_stream_instead_of_padding(model):
+    clip = room(2.2)
+    stream = np.concatenate([clip[32000:], room(0.1, seed=2)])
+    expected = model.check(np.concatenate([clip[:32000], stream]), stream[:0], "Hey Jarvis", fired=32000)
+    found = model.check(clip, stream, "Hey Jarvis")
+    assert (found.gap, found.last, found.weakest) == (expected.gap, expected.last, expected.weakest)
 
 
 @needs_espeak
