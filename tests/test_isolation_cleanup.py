@@ -1,0 +1,174 @@
+"""A delayed first command with a TV in front of it."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from ground_control.follow import Follow, FollowConfig, IsolationFailed
+from ground_control.isolation_cleanup import (
+    FRAME,
+    PRE_ROLL,
+    clearer_ending,
+    delayed_speech,
+    mute_background,
+)
+from ground_control.models import SPEAKER_MODELS
+from ground_control.people import People
+from ground_control.vad import FRAME as VAD_FRAME
+
+from .conftest import SR
+
+
+def command():
+    # Two seconds of TV, half a second of strong speech and a weak ending.
+    raw = np.full(3 * SR, 0.1, np.float32)
+    clean = raw * 0.001
+    clean[2 * SR:2 * SR + 10 * FRAME] = 0.1
+    return raw, clean
+
+
+def test_mute_only_the_suppressed_opening_and_keep_the_timing():
+    raw, clean = command()
+    onset, retry = delayed_speech(raw, clean)
+    assert onset == 2 * SR and retry
+    result = mute_background(clean, onset)
+    assert np.all(result[:onset - PRE_ROLL] == 0)
+    assert np.array_equal(result[onset - PRE_ROLL + SR // 100:], clean[onset - PRE_ROLL + SR // 100:])
+    assert clean[0] > 0
+    # Quiet in the actual room after the last word needs no retry.
+    raw[onset + 10 * FRAME:] = 0
+    assert delayed_speech(raw, clean) == (onset, False)
+
+
+def test_keep_a_quiet_first_word_and_ignore_short_turns_and_noise():
+    raw, clean = command()
+    raw[FRAME:4 * FRAME] = clean[FRAME:4 * FRAME] = 0.004
+    assert delayed_speech(raw, clean) is None
+    assert delayed_speech(raw[:100], clean[:100]) is None
+    assert delayed_speech(raw, np.zeros_like(raw)) is None
+    assert delayed_speech(raw, raw) is None
+    # A click on its own is not a speech onset.
+    raw, clean = command()
+    clean[2 * SR + FRAME:] = 0
+    assert delayed_speech(raw, clean) is None
+
+
+def test_reject_a_different_voice_or_loud_background_after_the_word():
+    _, clean = command()
+    retry = clean.copy()
+    retry[2 * SR + 10 * FRAME:2 * SR + 13 * FRAME] = 0.007
+    assert clearer_ending(clean, retry, 2 * SR)
+    assert not clearer_ending(clean, -retry, 2 * SR)
+    assert not clearer_ending(clean, clean, 2 * SR)
+    retry[-FRAME:] = 0.08
+    assert not clearer_ending(clean, retry, 2 * SR)
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_shorter_context_only_after_identification_and_only_for_the_first_turn(tmp_path, vad, failed):
+    raw, clean = command()
+    calls = []
+
+    def isolate(audio, voiceprint):
+        calls.append(len(audio))
+        if len(calls) == 1:
+            return clean.copy()
+        if failed:
+            raise IsolationFailed("offline")
+        out = clean[SR:].copy()
+        out[SR + 10 * FRAME:SR + 13 * FRAME] = 0.007
+        return out
+
+    f = Follow(FollowConfig(isolation_quiet_lead_s=0), SPEAKER_MODELS["accurate"],
+               SimpleNamespace(), vad, People(tmp_path, vad), isolator=SimpleNamespace(clean=isolate))
+    f._ref = np.ones(192, np.float32)
+    f._buf, f.n = raw, len(raw)
+    f._identified = True  # Also true once a voice has been classified as unknown.
+    for turn, by, checks, mute in [(1, None, [], False), (2, "voice", [], False),
+                                   (1, "conversation", [], False), (1, "voice", [(SR, 0.6)], False),
+                                   (1, "voice", [], True)]:
+        calls.clear()
+        f.turns, f._checks = turn, checks
+        f.speaker = {"id": "known" if by else None, "by": by}
+        f._held = [(0, len(raw))]
+        events = []
+        assert f._send_held(events)
+        result = np.concatenate([e["audio"] for e in events])
+        if not mute:
+            assert calls == [3 * SR] and np.array_equal(result, clean)
+            continue
+        assert calls == [3 * SR, 2 * SR]
+        assert np.all(result[:2 * SR - PRE_ROLL] == 0)
+        assert np.array_equal(result[2 * SR:2 * SR + 10 * FRAME], clean[2 * SR:2 * SR + 10 * FRAME])
+        assert bool(f.timeline[-1].get("ending_retry")) == (not failed)
+        assert result[2 * SR + 11 * FRAME] == pytest.approx(0.0001 if failed else 0.007)
+
+
+@pytest.mark.parametrize(("gain", "score", "accept"), [(0.01, 0.128, False), (0.01, 0.31, True), (0.5, 0.128, True)])
+def test_weak_opening_after_a_recognized_wake_word(tmp_path, vad, gain, score, accept):
+    """A TV passes one window with the wake word. Check the actual clip before sending it raw."""
+    checked = []
+
+    def embed(audio):
+        checked.append(len(audio))
+        return np.array([score], np.float32)
+
+    isolator = SimpleNamespace(clean=lambda audio, ref: audio * gain)
+    f = Follow(FollowConfig(), SPEAKER_MODELS["accurate"], SimpleNamespace(embed=embed),
+               vad, People(tmp_path, vad), isolator=isolator)
+    f._identified = True
+    f.speaker = {"id": "known", "by": "wake_word"}
+    f._ref_kind, f._ref = "person", np.ones(1, np.float32)
+    f._buf = np.full(4 * SR, 0.1, np.float32)
+    f._wake_end = SR // 5
+    f.n = 2 * SR
+    events = []
+    f._label_score = 0.308
+    for i in range(14, 20):
+        f._apply(i, "user", events)
+    f._keep_alive(events)
+    assert [e["type"] for e in events] == ["keepalive"]
+    for i in range(20, 52):
+        f._apply(i, "other", events)
+    assert checked == ([9856] if gain < 0.1 else [])
+    if accept:
+        assert [e["type"] for e in events[:3]] == ["keepalive", "turn_start", "other_voice"]
+        assert all(e["type"] == "audio" for e in events[3:-1])
+        assert len(f.cleaned_audio()) == 9856 and events[-1]["type"] == "turn_end"
+        assert f.turns == 1 and not f.left_out
+        assert f.isolation_skipped == (gain < 0.1)
+        return
+
+    assert [e["type"] for e in events] == ["keepalive"]
+    assert f.turns == 0 and f.left_out == 1 and not f.released and not f._user_speech
+    assert f._first_turn is None and not f.isolation_skipped
+    assert f.timeline[-1]["opening"] and f.timeline[-1]["left_out"]
+    f.n = len(f._buf)
+    f._label_score = 0.6
+    for i in range(70, 95):
+        f._apply(i, "user", events)
+    f._end_turn(events)
+    assert [e["turn"] for e in events if e["type"] in ("turn_start", "turn_end")] == [1, 1]
+    assert f._first_turn[0] >= 52 * VAD_FRAME
+    assert all(a >= 52 * VAD_FRAME for a, b in f.released)
+
+
+@pytest.mark.parametrize("next_score", [0.308, 0.6])
+def test_a_weak_opening_confirmed_by_more_speech_starts_once(tmp_path, vad, next_score):
+    f = Follow(FollowConfig(), SPEAKER_MODELS["accurate"], SimpleNamespace(),
+               vad, People(tmp_path, vad), isolator=SimpleNamespace(clean=lambda audio, ref: audio * 0.01))
+    f._identified = True
+    f.speaker = {"id": "known", "by": "wake_word"}
+    f._ref_kind, f._ref = "person", np.ones(1, np.float32)
+    f._buf = np.full(3 * SR, 0.1, np.float32)
+    f.n = len(f._buf)
+    events = []
+    for i in range(14, 25):
+        f._label_score = 0.308 if i < 20 else next_score
+        f._apply(i, "user", events)
+    assert [e["type"] for e in events] == ["turn_start"]
+    for i in range(25, 58):
+        f._apply(i, "other", events)
+    assert [e["type"] for e in events if e["type"] != "audio"] == ["turn_start", "other_voice", "turn_end"]
+    assert f.turns == 1 and f.isolation_skipped == 1

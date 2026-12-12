@@ -1,0 +1,82 @@
+"""Remove residual background from an isolated command with a delayed start."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from . import SAMPLE_RATE as SR
+
+FRAME = SR // 20  # 50 ms
+PRE_ROLL = 6 * FRAME
+
+
+def _levels(x: np.ndarray) -> np.ndarray:
+    frames = x[:len(x) // FRAME * FRAME].reshape(-1, FRAME)
+    return 10 * np.log10(np.mean(frames ** 2, axis=1) + 1e-12)
+
+
+def delayed_speech(raw: np.ndarray, isolated: np.ndarray) -> tuple[int, bool] | None:
+    """Return the speech onset and whether Isolation might have lost a quiet ending.
+
+    Only act on a long stretch of suppressed background followed by a clear
+    break and sustained speech. Leave a quiet first word alone if Isolation
+    kept it, even when the next word is much louder.
+    """
+    if len(raw) < SR:
+        return None
+    before, after = _levels(raw), _levels(isolated)
+    peak = after.max()
+    strong = (after >= peak - 15) & (after >= before - 10)
+    runs = np.flatnonzero(strong[:-2] & strong[1:-1] & strong[2:])
+    if not len(runs):
+        return None
+    first = int(runs[0])
+    if first < 20 or peak < -35:
+        return None
+    # Require a quiet quarter second before the onset, allowing one frame
+    # for the beginning of the word. Never mute earlier retained syllables.
+    if after[first - 6:first - 1].max() > peak - 32:
+        return None
+    front = slice(0, first - 6)
+    if before[front].max() < peak - 15 or after[front].max() > peak - 15:
+        return None
+    retained = (after[front] > peak - 35) & (after[front] > before[front] - 10)
+    if np.any(retained[1:] & retained[:-1]):
+        return None
+
+    # A short phrase that falls away abruptly while the microphone still
+    # has sound is worth a second look with less background before it.
+    last = int(runs[-1]) + 3
+    tail = slice(last, last + 4)
+    lost = (before[tail] >= peak - 15) & (after[tail] < before[tail] - 20)
+    return first * FRAME, last - first <= 30 and int(np.count_nonzero(lost)) >= 2
+
+
+def mute_background(isolated: np.ndarray, onset: int) -> np.ndarray:
+    """Keep the timing and 300 ms of room before speech. Fade in over 10 ms."""
+    out = isolated.copy()
+    stop = onset - PRE_ROLL
+    out[:stop] = 0
+    out[stop:stop + SR // 100] *= np.linspace(0, 1, SR // 100, dtype=np.float32)
+    return out
+
+
+def clearer_ending(original: np.ndarray, retry: np.ndarray, onset: int) -> bool:
+    """Require the same voice signal and a stronger, still quiet ending."""
+    levels = _levels(original)
+    strong = np.flatnonzero(levels >= levels.max() - 15)
+    if not len(strong):
+        return False
+    end = (int(strong[-1]) + 1) * FRAME
+    if end <= onset or end + 4 * FRAME > len(original):
+        return False
+    a, b = original[onset:end], retry[onset:end]
+    level_a, level_b = np.linalg.norm(a), np.linalg.norm(b)
+    if not 0.9 * level_a <= level_b <= 1.2 * level_a or a @ b < 0.95 * level_a * level_b:
+        return False
+    old, new = _levels(original[end:]), _levels(retry[end:])
+    # A loud new sound after the word could be the other voice returning.
+    peak = levels.max()
+    return bool(new.max() < peak - 15 and new[:5].max() > peak - 30
+                and np.count_nonzero(new[:5] >= old[:5] + 6) >= 2
+                and np.all(new[5:] <= np.maximum(peak - 30, old[5:] + 3)))

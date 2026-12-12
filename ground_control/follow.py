@@ -60,6 +60,7 @@ import numpy as np
 from . import SAMPLE_RATE
 from .aligner import stream_start
 from .engine import QUANTUM, Embedder
+from .isolation_cleanup import PRE_ROLL, clearer_ending, delayed_speech, mute_background
 from .isolator import QUANTUM as ISOLATOR_QUANTUM
 from .models import ISOLATOR_MODEL, SpeakerModel
 from .people import People
@@ -383,9 +384,9 @@ class FollowConfig:
     Cloud's returned "was ist auf p" for "was ist auf Picknick" and the whole
     word with silence after it. Of 24 commands it cut 13 short with none, 6
     with 0.2 s and none from 0.3 s. It is digital silence and not the room
-    after the word, which can hold a TV. It isn't part of the session's sent
-    audio (``cleaned_audio``). 0 turns it off, as the service does when its
-    setting is off (``GroundControl.tail_silence``)."""
+    after the word, which can hold a TV. The server records this silence
+    with the outgoing stream. ``cleaned_audio`` omits it. Set this to 0 to
+    disable it (``GroundControl.tail_silence``)."""
     wake_lead_s: float = 1.0
     """For a kiosk whose wake word engine starts the stream when it fires and
     not where the word ended (``Follow(late_start=True)``): the most of the
@@ -461,13 +462,13 @@ class Follow:
         self._check_embs: dict[int, np.ndarray] = {}
         """Each check's embedding by the middle of its window, to compare with the session's voices."""
         self._tentative = False
-        """A turn after the first that is held to be judged: the kiosk hasn't been told of it."""
+        """A possible turn that the kiosk hasn't been told about yet."""
         self._label_score = 0.0
         self._turn_peak = 0.0
         """The best check a turn's speech was labeled the user's on."""
         self._tentative_events: list[dict[str, Any]] = []
         self.left_out = 0
-        """Turns after the first that were held, judged on Isolation's output and left out."""
+        """Possible turns held for Isolation and left out."""
         self._first_turn: tuple[int, int] | None = None
         self._first_turn_emb: np.ndarray | None = None
         """The first turn's audio as one embedding, made the first time a later turn is compared with it."""
@@ -721,7 +722,9 @@ class Follow:
             return
         self._out_at = self.n
         t = round(self.n / SR, 3)
-        if self._held:
+        # A binary packet tells the kiosk that speech has started. While
+        # the first turn is uncertain, keep its no-speech timeout running.
+        if self._held and not (self._tentative and self.turns == 1):
             events.append({"type": "audio", "t": t, "keepalive": True,
                            "audio": np.zeros(int(self.cfg.keepalive_s * SR), dtype=np.float32)})
         else:
@@ -936,6 +939,10 @@ class Follow:
         return (not final and self._ref_kind == "household" and not self._household_settled
                 and self.cfg.policy == "anyone")
 
+    def _start_score(self) -> float:
+        m = self.model
+        return m.other_threshold + self.cfg.next_turn_share * (m.threshold - m.other_threshold)
+
     def _start_line(self) -> float | None:
         """The score a voice needs to start a turn after the first, or None inside a turn."""
         if self.in_turn or self.turns == 0:
@@ -943,7 +950,7 @@ class Follow:
         m = self.model
         if self._judging():
             return m.other_threshold  # held and judged at its end, see ``judge_later_turns``
-        return m.other_threshold + self.cfg.next_turn_share * (m.threshold - m.other_threshold)
+        return self._start_score()
 
     def _judging(self) -> bool:
         """Whether turns after the first are held and judged on Isolation's output."""
@@ -977,7 +984,10 @@ class Follow:
                 if other:
                     return "other"
             return "user"
-        # Too little speech around it for a check: a word on its own.
+        # A word on its own has no window score. Never carry one over
+        # from the previous speaker.
+        if self.turns == 0:
+            self._label_score = 0.0
         r0, r1 = self._run(f)
         if (r1 - r0) * FRAME < self.cfg.blip_s * SR:
             return "user" if self.in_turn else "other"
@@ -1102,7 +1112,7 @@ class Follow:
         fs, fe = f * FRAME, (f + 1) * FRAME
         # The frame the wake word ends in counts from where it ends.
         fs = max(fs, min(self._wake_end, fe))
-        keep = cfg.judge_tail_s if self._tentative else cfg.tail_keep_s
+        keep = cfg.judge_tail_s if self._tentative and self.turns > 1 else cfg.tail_keep_s
         tail = (label == "other" and self.in_turn and self._prev_label in ("user", "tail")
                 and fe - self._heard_user_end <= int(keep * SR))
         self._prev_label = "tail" if tail else label
@@ -1121,9 +1131,15 @@ class Follow:
                 return
         if label == "user":
             if not self.in_turn:
-                self._tentative = self.turns >= 1 and self._judging()
+                # The first window can contain both the recognized wake
+                # word and a TV. Wait for support before announcing a weak
+                # match, so a false start won't close the kiosk's stream.
+                opening = (self.turns == 0 and self.isolator is not None and self.model.key == ISOLATOR_MODEL
+                           and self.speaker is not None and self.speaker.get("by") == "wake_word"
+                           and self.model.other_threshold <= self._label_score < self._start_score())
+                self._tentative = opening or (self.turns >= 1 and self._judging())
                 self._tentative_events = []
-                self._turn_peak = 0.0
+                self._turn_peak = self._label_score if opening else 0.0
                 self.in_turn = True
                 self.turns += 1
                 self._turn_start = fs
@@ -1131,7 +1147,7 @@ class Follow:
                 self._turn_user_s = 0.0
                 if not self._tentative:
                     events.append({"type": "turn_start", "t": round(fs / SR, 3), "turn": self.turns})
-                if self._tentative:
+                if self._tentative and self.turns > 1:
                     # Held and cleaned by Isolation: the speech before it comes along, whatever it was taken for.
                     pad_from = max(fs - int(cfg.judge_lead_s * SR), self._decided_floor(), self._wake_end, self._base)
                 else:
@@ -1148,6 +1164,13 @@ class Follow:
             self._last_user_end = fe
             self._other_reported = False
             self._turn_user_s += FRAME / SR
+            # One check covers about one cadence, rounded to whole VAD frames.
+            if (self._tentative and self.turns == 1
+                    and (self._turn_user_s * SR > self._cadence + FRAME or self._turn_peak >= self._start_score())):
+                self._tentative = False
+                events.append({"type": "turn_start", "t": round(self._turn_start / SR, 3), "turn": 1})
+                events.extend(self._tentative_events)
+                self._tentative_events = []
             if self.turns == 1 or not self._identified or self._ref_kind in ("anchor", "first"):
                 self._user_speech.append((fs, fe))
                 self._maybe_identify(events, fe)
@@ -1203,10 +1226,6 @@ class Follow:
         self.in_turn = False
         self._pending_gap = []
         first = self.turns == 1
-        if first and self._first_turn is None:
-            # The user as this session heard them: what later turns are compared with, see ``_closer_to_other``.
-            self._first_turn = (max(self._turn_start - int(self.cfg.pad_s * SR), self._wake_end), self._last_user_end)
-            self._first_turn_end = self._last_user_end
         early = first and bool(self._held)
         if early:
             # Isolation keeps the voice of the voiceprint it is given: who the
@@ -1217,16 +1236,22 @@ class Follow:
         tentative, self._tentative = self._tentative, False
         waiting, self._tentative_events = self._tentative_events, []
         mark = len(events)
-        if not self._send_held(events, judge=tentative):
+        if not self._send_held(events, judge=tentative and not first, opening=tentative and first):
             # Judged not to be the user: as if no turn had started.
             self.turns -= 1
             self._last_other_end = max(self._last_other_end, self._last_user_end)
+            if first:
+                self._user_speech.clear()
             return
+        if first and self._first_turn is None:
+            # Only an accepted turn can serve as a reference for later turns.
+            self._first_turn = (max(self._turn_start - int(self.cfg.pad_s * SR), self._wake_end), self._last_user_end)
+            self._first_turn_end = self._last_user_end
         if tentative:
             events[mark:mark] = [{"type": "turn_start", "t": round(self._turn_start / SR, 3), "turn": self.turns}, *waiting]
         tail = int(self.cfg.tail_silence_s * SR)
         if tail and self.released and not self._rejected:
-            # After the last word, for speech to text that needs audio past it. Not kept with the sent audio.
+            # After the last word, for speech to text that needs audio past it.
             self.tail_s = self.cfg.tail_silence_s
             events.append({"type": "audio", "t": round(self._last_user_end / SR, 3), "tail": True,
                            "audio": np.zeros(tail, dtype=np.float32)})
@@ -1253,7 +1278,7 @@ class Follow:
             return
         self._send(self._after_wake_word(chunk, a, events), a, events)
 
-    def _send_held(self, events: list[dict[str, Any]], judge: bool = False) -> bool:
+    def _send_held(self, events: list[dict[str, Any]], judge: bool = False, opening: bool = False) -> bool:
         """The turn's held audio, through the Voice Isolator when the user's
         voiceprint is one it knows. With ``judge`` (a turn after the first,
         see ``judge_later_turns``) the turn is also judged on what comes back.
@@ -1266,17 +1291,15 @@ class Follow:
         if len(span) < end - start:  # older than the kept audio: can't happen within max_turn_s
             return True
         voiceprint = self._ref if self.model.key == ISOLATOR_MODEL else None
-        if judge and voiceprint is not None:
-            m_ = self.model
-            if self._turn_peak < m_.other_threshold + self.cfg.next_turn_share * (m_.threshold - m_.other_threshold):
-                raw = self._raw_scores(start, end)
-                if "raw_user" in raw and raw["raw_user"] - raw["raw_other"] < self.cfg.judge_weak_margin:
-                    # By its checks already the session's other voice: not worth a run of Isolation.
-                    self.left_out += 1
-                    self.timeline.append({"t": round(end / SR, 3), "kind": "judged", "judged": True, "left_out": True,
-                                          "unheard": True, "peak": round(self._turn_peak, 3), **raw, "turn": self.turns})
-                    self._leave_out(held)
-                    return False
+        if judge and voiceprint is not None and self._turn_peak < self._start_score():
+            raw = self._raw_scores(start, end)
+            if "raw_user" in raw and raw["raw_user"] - raw["raw_other"] < self.cfg.judge_weak_margin:
+                # By its checks already the session's other voice: not worth a run of Isolation.
+                self.left_out += 1
+                self.timeline.append({"t": round(end / SR, 3), "kind": "judged", "judged": True, "left_out": True,
+                                      "unheard": True, "peak": round(self._turn_peak, 3), **raw, "turn": self.turns})
+                self._leave_out(held)
+                return False
         if voiceprint is not None:
             t0 = time.perf_counter()
             # The isolator hears everything kept around the turn, up to now.
@@ -1308,7 +1331,20 @@ class Follow:
                                     / (float(np.sqrt(np.mean(went_in ** 2))) + 1e-9))
             gone = kept_db < self.cfg.isolation_floor_db
             m_ = self.model
-            strong = self._turn_peak >= m_.other_threshold + self.cfg.next_turn_share * (m_.threshold - m_.other_threshold)
+            strong = self._turn_peak >= self._start_score()
+            if opening and gone and self._other_reported:
+                # Before falling back to the microphone, check just the
+                # proposed audio, without the wake word. Give a short word
+                # the same leeway it gets when heard on its own.
+                score = float(voiceprint @ self.embedder.embed(went_in))
+                line = m_.other_threshold - 0.05
+                if score < line:
+                    self.left_out += 1
+                    step.update(left_out=True, opening=True, kept_db=round(kept_db),
+                                score=round(score, 3), line=round(line, 3))
+                    self.timeline.append(step)
+                    self._leave_out(held)
+                    return False
             if judge:
                 step.update(peak=round(self._turn_peak, 3), **self._raw_scores(start, end))
             if judge and gone and (strong or not self.cfg.judge_retry_strong_only):
@@ -1335,7 +1371,7 @@ class Follow:
                     # of theirs: theirs if the turn as a whole reaches the line a turn starts on without
                     # all this. It then goes on as Trimming left it, as such a turn always has.
                     score = float(self._ref @ self._turn_embedding(self._buf, self._base, start, end))
-                    line = m_.other_threshold + self.cfg.next_turn_share * (m_.threshold - m_.other_threshold)
+                    line = self._start_score()
                 else:
                     # What Isolation kept is judged where it kept the most: its loudest second and a half.
                     la, lb = self._loudest(around, ctx, start, end)
@@ -1362,13 +1398,16 @@ class Follow:
                 self.isolation_skipped += 1
                 step.update(skipped=True, kept_db=round(kept_db))
             else:
+                # Only touch the audio after all speaker and turn decisions.
+                if (self.turns == 1 and self.speaker and self.speaker.get("id")
+                        and self.speaker.get("by") != "conversation"):
+                    cleaned_span = self._clean_start(span, cleaned_span, held[0], voiceprint, step)
                 span = cleaned_span
             self.timeline.append(step)
         elif judge:
             # No answer from Isolation to judge it on: the line a later turn starts on without it.
-            m = self.model
             score = float(self._ref @ self._turn_embedding(self._buf, self._base, start, end))
-            line = m.other_threshold + self.cfg.next_turn_share * (m.threshold - m.other_threshold)
+            line = self._start_score()
             self.timeline.append({"t": round(end / SR, 3), "kind": "judged", "score": round(score, 3), "line": round(line, 3),
                                   "left_out": score < line, "turn": self.turns})
             if score < line:
@@ -1381,6 +1420,52 @@ class Follow:
         for i in range(0, len(cleaned), MAX_AUDIO_EVENT):
             self._send(cleaned[i:i + MAX_AUDIO_EVENT], start, events)
         return True
+
+    def _clean_start(self, raw: np.ndarray, isolated: np.ndarray, first: tuple[int, int],
+                     voiceprint: np.ndarray, step: dict[str, Any]) -> np.ndarray:
+        delayed = delayed_speech(raw, isolated)
+        if delayed is None:
+            return isolated
+        onset, retry = delayed
+        start, end = first
+        # Leave an earlier word alone if a check recognized it or a gap
+        # would put the detected onset in a different stretch of speech.
+        if start + onset > end or any(start <= t < start + onset - PRE_ROLL and score >= self.model.threshold
+                                      for t, score in self._checks):
+            return isolated
+        if retry:
+            isolated = self._retry_ending(isolated, start, onset, voiceprint, step)
+        step["muted_s"] = round((onset - PRE_ROLL) / SR, 3)
+        return mute_background(isolated, onset)
+
+    def _retry_ending(self, original: np.ndarray, start: int, onset: int, voiceprint: np.ndarray,
+                      step: dict[str, Any]) -> np.ndarray:
+        """Try one shorter context for a delayed command with a weak ending.
+
+        Leave about one second before the speech and keep the original
+        lookahead. Fit the input to a whole number of half seconds so it
+        needs neither synthetic room noise nor padding.
+        """
+        length = self.n - (start + onset) + SR
+        length = (length + ISOLATOR_QUANTUM // 2) // ISOLATOR_QUANTUM * ISOLATOR_QUANTUM
+        ctx = self.n - length
+        if ctx <= start or length > 5 * SR:
+            return original
+        t0 = time.perf_counter()
+        try:
+            other = self.isolator.clean(self._audio(ctx, self.n).copy(), voiceprint)
+        except IsolationFailed:
+            return original
+        finally:
+            ms = round((time.perf_counter() - t0) * 1000)
+            self.isolated_ms += ms
+            step["ms"] += ms
+        offset = ctx - start
+        candidate = other[:len(original) - offset]
+        if not clearer_ending(original[offset:], candidate, onset - offset):
+            return original
+        step["ending_retry"] = True
+        return np.concatenate([original[:offset], candidate])
 
     def _isolation_from(self, start: int, lead_s: float, end: int) -> int:
         """Where the audio handed to the Voice Isolator begins, for a turn
@@ -1891,5 +1976,5 @@ class Follow:
         return np.concatenate(self._raw) if self._raw else np.zeros(0, dtype=np.float32)
 
     def cleaned_audio(self) -> np.ndarray:
-        """What the backend got: the user's speech, other voices left out."""
+        """Released speech and lead-in, without stream keepalives or tail silence."""
         return np.concatenate(self._sent) if self._sent else np.zeros(0, dtype=np.float32)

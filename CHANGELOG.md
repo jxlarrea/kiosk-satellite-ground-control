@@ -11,6 +11,11 @@ All notable changes to Kiosk Satellite Ground Control are documented here.
 - **Faster CUDA speaker checks.** With `KEEP_GPU_MEMORY=true`, the speaker model also keeps buffers for 1.5-second and 4-second windows.
 - **Updated Voice Match benchmarks.** The README and installation guide include new command timings for the Raspberry Pi 4, Intel N100, Core i9, M5 Pro and NVIDIA GB10.
 
+### Fixes
+- **Fewer false starts after the wake word.** A brief TV voice could end a command before you spoke. If Isolation returns near silence after a weak match, Ground Control checks the clip again before sending the original audio.
+- **Less TV speech before a command.** Isolation can now mute background audio before a recognized speaker's first command and recover a quiet ending on short commands.
+- **More accurate session playback.** With Trimming on, new recordings under **Sent to the assistant** include silence used to keep the stream open and finish each command.
+
 ## v2026.12.4 - 2026-12-11
 
 ### Added

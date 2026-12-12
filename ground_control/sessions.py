@@ -24,12 +24,13 @@ import os
 import sqlite3
 import threading
 import time
+import wave
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from .audio import read_wav, write_wav
+from .audio import read_wav, write_pcm16, write_wav
 
 MAX_SESSIONS = {"voice": 2000, "vision": 3000}
 TURN_GAP_S = 0.5
@@ -106,6 +107,37 @@ def listing(record: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+class SentAudio:
+    """Follow audio delivered to the kiosk, including silence around turns."""
+
+    def __init__(self, seconds: float) -> None:
+        self.limit = int(seconds * 16000)
+        self.pcm = bytearray()
+        self.padding: list[list[int]] = []
+
+    def add(self, pcm: bytes, *, silence: bool = False) -> None:
+        at = len(self.pcm) // 2
+        if at >= self.limit:
+            return
+        pcm = pcm[:2 * (self.limit - at)]
+        if silence:
+            # Sample offsets let the UI line speech up with the original
+            # recording without mistaking quiet speech for added silence.
+            self.padding.append([at, len(pcm) // 2])
+        self.pcm.extend(pcm)
+
+
+def without_padding(audio: np.ndarray, record: dict[str, Any]) -> np.ndarray:
+    """Leave stream padding out of audio used for enrollment."""
+    if not record.get("sent_padding"):
+        return audio
+    parts, at = [], 0
+    for start, length in record["sent_padding"]:
+        parts.append(audio[at:start])
+        at = start + length
+    return np.concatenate([*parts, audio[at:]])
+
+
 class SessionStore:
     def __init__(self, data_dir: Path, keep_days: int = 7, keep_audio: bool = True,
                  keep_frames: bool = True) -> None:
@@ -138,7 +170,7 @@ class SessionStore:
                  record.get("device_name"), speaker.get("id"), speaker.get("name"), outcome,
                  json.dumps(listing(record)), json.dumps(record)))
 
-    def save(self, record: dict[str, Any], raw: np.ndarray | None = None, clean: np.ndarray | None = None,
+    def save(self, record: dict[str, Any], raw: np.ndarray | None = None, clean: np.ndarray | SentAudio | None = None,
              wake: np.ndarray | None = None, frames: list[tuple[int, bytes]] | None = None) -> str:
         sid = record.setdefault("id", new_id())
         if record.get("kind") == "vision":
@@ -152,7 +184,9 @@ class SessionStore:
             record["has_audio"] = bool(self.keep_audio and raw is not None)
             if record["has_audio"]:
                 write_wav(self.dir / f"{sid}.raw.wav", raw)
-                if clean is not None:
+                if isinstance(clean, SentAudio):
+                    self._save_sent(sid, record, clean)
+                elif clean is not None:
                     write_wav(self.dir / f"{sid}.clean.wav", clean)
             if self.keep_audio and wake is not None and len(wake):
                 write_wav(self.dir / f"{sid}.wake.wav", wake)
@@ -161,6 +195,18 @@ class SessionStore:
         self.prune()
         return sid
 
+    def _save_sent(self, sid: str, record: dict[str, Any], sent: SentAudio, previous: Path | None = None) -> None:
+        # Join the actual streams directly. The half-second separator on
+        # the microphone timeline was never part of the assistant stream.
+        prior = b""
+        if previous:
+            with wave.open(str(previous), "rb") as w:
+                prior = w.readframes(w.getnframes())
+        offset = len(prior) // 2
+        record["sent_samples"] = offset + len(sent.pcm) // 2
+        record.setdefault("sent_padding", []).extend([offset + a, n] for a, n in sent.padding)
+        write_pcm16(self.dir / f"{sid}.clean.wav", prior + sent.pcm)
+
     def continuing(self, sid: str | None, device_id: str | None) -> bool:
         """Whether a follow-up from ``device_id`` can join session ``sid``."""
         prev = self.get(sid) if isinstance(sid, str) else None
@@ -168,7 +214,7 @@ class SessionStore:
                     and time.time() - (prev.get("started") or 0) < CONTINUE_WITHIN_S)
 
     def append(self, sid: str, record: dict[str, Any], raw: np.ndarray | None = None,
-               clean: np.ndarray | None = None) -> str:
+               clean: np.ndarray | SentAudio | None = None) -> str:
         """A follow-up turn, after the turns already saved under ``sid``: its
         audio after theirs, its times moved to match and the stats added up."""
         if self.get(sid) is None:
@@ -219,7 +265,9 @@ class SessionStore:
             if self.keep_audio and heard is not None and raw is not None:
                 write_wav(self.dir / f"{sid}.raw.wav", np.concatenate([heard, gap, raw]))
                 clean_prev = self.audio_path(sid, "clean")
-                if clean is not None:
+                if isinstance(clean, SentAudio):
+                    self._save_sent(sid, prev, clean, clean_prev)
+                elif clean is not None:
                     parts = [read_wav(clean_prev), gap] if clean_prev else []
                     write_wav(self.dir / f"{sid}.clean.wav", np.concatenate([*parts, clean]))
             self._write(prev)

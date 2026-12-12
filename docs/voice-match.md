@@ -87,9 +87,9 @@ Turn off **Take short answers** under **Settings > Voice Match > Recognition** t
 
 ## Trimming
 
-With Trimming on, the kiosk sends everything its microphone picks up and Ground Control sends back only the speech of the person who said the wake word:
+With Trimming on, the kiosk sends everything its microphone picks up. Ground Control uses the voice of the person who said the wake word to decide which parts to send back.
 
-- **Other voices are cut out.** A TV or another person before, between and after the user's words never reaches the assistant. "Turn on the (TV talking) kitchen lights" reaches it as "turn on the kitchen lights".
+- **Other voices are cut out.** For example, if someone speaks between "turn on the" and "kitchen lights", Trimming can remove that interruption. Some background speech can still get through, especially when voices overlap.
 - **Long pauses are shortened.**
 - **The command ends when the user stops talking.** This happens whatever the TV is doing and without waiting for Home Assistant's own silence detection to detect quiet.
 - **The user's words on both sides of another voice are kept.** Another voice that cuts in doesn't end the command.
@@ -193,9 +193,13 @@ Isolation needs:
 
 Isolation works best on commands of two seconds or more. A command of about a second said over another voice is the hardest case. Some of that voice is often still there in what goes to the assistant.
 
+If a TV is playing before your first command, Isolation can leave faint speech ahead of your words. For a recognized speaker, Ground Control mutes that stretch when there is a clear break before the command. It keeps 0.3 seconds before the first word. If a short command also fades abruptly, Ground Control tries Isolation once more with less background audio. It uses the second result only if the main speech closely matches the first pass and the ending is clearer. In six GB10 replays of one short command, the median time for Isolation went from 69 ms to 112 ms with that extra pass. You can see both changes under **Steps** in the session.
+
 A command said right after the wake word has almost no audio in front of it, and the user's voice is told from other voices better when the room is heard before the words. A turn that starts in the first 2 seconds of the audio therefore goes to Isolation with 1.5 seconds of the room's quiet in front of it. That quiet is the quietest half second heard so far, repeated. None of it goes to the assistant. A turn later in the audio has the room before it already and goes as it is.
 
-Isolation answers a voiceprint it doesn't hear with near silence. Now and then it takes the user for absent in a command of about a second. A turn that comes back more than 20 dB quieter than it went in is therefore not used: the turn goes to the assistant as Trimming left it, with other voices still under the user's words. The session's page shows **Isolation not used** under **Steps** when that happens.
+Isolation can reduce a short command to near silence. If the result is more than 20 dB quieter than the input, Ground Control normally sends the audio from Trimming so you don't lose the command. It can still contain other voices. Look for **Isolation not used** under **Steps** in the session.
+
+A TV can sound enough like you to start a command right after you say the wake word. If only a brief, weak match precedes another voice and Isolation returns near silence, Ground Control checks the proposed clip without the wake word. If that check also fails, the stream stays open for your command. The session shows **Another voice left out** under **Steps**.
 
 ### Another Voice After the First Command
 

@@ -32,6 +32,8 @@ With Kiosk Satellite 2026.12.1 or later, a session also holds what happened at t
 | Kiosk | The kind of device, its Kiosk Satellite version and how its microphone was set up: the echo canceller, noise suppression and gain. |
 | Use this voice | Adds the user's speech from this session to a person. |
 
+With Trimming on, **Sent to the assistant** plays the audio Ground Control sent back to the kiosk. New recordings include silence sent after a command and silence requested from Assist kiosks to keep the stream open. Further processing in the kiosk or Home Assistant can change what reaches speech recognition. Older recordings still omit those pauses.
+
 ### Use This Voice
 
 Pick a person and choose **Add**. Only the user's speech is added. The other voices that were left out are not. When another voice talked, only the speech before it is added. This needs the session's audio, so it isn't available when **Keep audio** was off.

@@ -198,12 +198,20 @@ function steps(record) {
     if (p.kind === "voices" && p.kept_out) out.push(["Another voice kept out", `Speech here could have started a new turn by the voiceprint alone. Compared with the voices of this session, it was closer to the other voice heard in it (${p.other}) than to the user as heard in it (${p.user}), so no turn started.`, p.t]);
     if (p.kind === "judged" && p.unheard) { out.push(["Another voice left out", "Speech here was held as a possible turn. Its voice checks were closer to the other voice heard in this session than to the user, so Isolation was not run on it and nothing went to the assistant.", p.t]); continue; }
     if (p.kind === "judged" && p.left_out) { out.push(["Another voice left out", `Speech here was held as a possible turn and scored ${p.score} as a whole, under the ${p.line} it needs. Nothing went to the assistant.`, p.t]); continue; }
+    if (p.kind === "isolated" && p.opening && p.left_out) {
+      out.push(["Another voice left out", `Isolation reduced this clip by ${Math.abs(p.kept_db)} dB. Without the wake word, the clip scored ${p.score}, below ${p.line}. The stream stayed open for the command.`, p.t]);
+      continue;
+    }
     if (p.kind === "isolated" && p.left_out) { out.push(["Another voice left out", p.kept_db != null
       ? `Speech here was held as a possible turn. Isolation found none of the user's voice in it and returned it ${Math.abs(p.kept_db)} dB quieter. As a whole it scored ${p.score}, under the ${p.line} it needs. Nothing went to the assistant.`
       : `Speech here was held as a possible turn. What Isolation returned for it was not closer to the user than to the other voice heard in this session by the ${p.line} it needs (${p.score}). Nothing went to the assistant.`, p.t]); continue; }
     if (p.kind === "isolated" && p.failed) out.push(["Isolation not used", `The GPU didn't answer, so this part went to the assistant as Trimming left it, with other voices still under the user's words. Ground Control starts Isolation on the GPU again for the next command.`, p.t]);
     else if (p.kind === "isolated" && p.skipped) out.push(["Isolation not used", `Isolation returned this part ${Math.abs(p.kept_db)} dB quieter, as if the user wasn't talking in it. It went to the assistant as Trimming left it, with other voices still under the user's words. Isolation took ${p.ms} ms.`, p.t]);
-    else if (p.kind === "isolated") out.push(["Isolation", `Other voices under the user's words were removed in ${p.ms} ms. The command went to the assistant after that.`, p.t]);
+    else if (p.kind === "isolated") {
+      const muted = p.muted_s ? ` Muted ${p.muted_s} s of background audio before the first word.` : "";
+      const ending = p.ending_retry ? " A second pass with less background audio preserved a clearer ending." : "";
+      out.push(["Isolation", `Processed the command in ${p.ms} ms.${muted}${ending}`, p.t]);
+    }
   }
   return out.sort((a, b) => a[2] - b[2]).map(([title, desc, t]) => h("div", { class: "row" },
     h("div", { class: "grow" }, h("div", { class: "rt" }, title), h("div", { class: "rd" }, desc)),
@@ -268,6 +276,31 @@ function player(path, title, desc, length) {
   return [h("div", { class: "row" }, btn,
     h("div", { class: "grow" }, h("div", { class: "rt" }, title), h("div", { class: "rd" }, desc)),
     h("span", { class: "t" }, length), spec, lv), audio, info];
+}
+
+// Keep the original stream for playback. Exclude the inserted silence only
+// when lining up the spectrogram and its playhead with the microphone.
+function withoutPadding(all, padding) {
+  if (!padding.length) return all;
+  const out = new Int16Array(all.length);
+  let from = 0, to = 0;
+  for (const [start, length] of padding) {
+    out.set(all.subarray(from, start), to);
+    to += start - from;
+    from = start + length;
+  }
+  out.set(all.subarray(from), to);
+  return out.subarray(0, to + all.length - from);
+}
+
+function speechTime(t, padding) {
+  const sample = t * 16000;
+  let skipped = 0;
+  for (const [start, length] of padding) {
+    if (sample <= start) break;
+    skipped += Math.min(sample - start, length);
+  }
+  return (sample - skipped) / 16000;
 }
 
 /** What went to the assistant, put back where it was in what the kiosk heard,
@@ -436,14 +469,16 @@ export async function render({ id }) {
   let specs = [];
   if (record.has_audio) {
     const [rawRow, rawAudio, rawSpec] = player(`api/sessions/${id}/audio/raw`, "As heard", "As heard by the kiosk's microphone.", secs(total));
-    const tail = record.tail_s ? ` ${record.tail_s} s of silence went out after it, which some speech to text needs to get the last word whole. That silence is not in this recording.` : "";
-    const lead = record.lead_in_s ? ` ${record.lead_in_s} s of silence was put in front of it because the command started right after the wake word.` : "";
+    const padding = record.sent_padding || [];
+    const duration = record.sent_samples != null ? record.sent_samples / 16000
+      : (stats.released_s ?? 0) + (record.lead_in_s || 0);
+    const tail = record.tail_s ? ` The ${record.tail_s} s of silence after the command is missing from this older recording.` : "";
+    const leadInfo = record.lead_in_s ? ` Added ${record.lead_in_s} s of silence before speech because the command started right after the wake word.` : "";
+    const description = record.sent_samples != null
+      ? "Audio sent to the kiosk for the assistant, including silence added to keep the stream open or finish a command."
+      : "Audio kept after Trimming and any Isolation." + tail;
     const [cleanRow, cleanAudio, cleanSpec] = follow
-      ? player(`api/sessions/${id}/audio/clean`, "Sent to the assistant",
-        (stats.isolation_skipped || stats.isolation_failed ? "Only the user's speech: other voices left out between their words. Isolation wasn't used for all of it, see Steps."
-          : stats.isolated_ms !== undefined ? "Only the user's speech: other voices left out between their words and removed under them."
-          : "Only the user's speech without the other voices.") + lead + tail,
-        secs((stats.released_s ?? 0) + (record.lead_in_s || 0)))
+      ? player(`api/sessions/${id}/audio/clean`, "Sent to the assistant", description + leadInfo, secs(duration))
       : player(`api/sessions/${id}/audio/clean`, record.mode === "gated" ? "Sent to the assistant" : "Cleaned",
         "Other voices replaced with silence.", secs(sent));
     audioSection = [rawRow, cleanRow];
@@ -452,9 +487,10 @@ export async function render({ id }) {
     if (follow) {
       cleanSpec.place = (samples) => {
         const lead = record.lead_in_s || 0;
-        const out = placed(samples, record.released || [], total, lead);
-        // The line follows the sent audio on the same timeline.
-        if (out !== samples) cleanSpec.at = (t) => heardAt(t, record.released, lead) / total;
+        const speech = withoutPadding(samples, padding);
+        const out = placed(speech, record.released || [], total, lead);
+        if (out === speech) return samples;
+        cleanSpec.at = (t) => heardAt(speechTime(t, padding), record.released, lead) / total;
         return out;
       };
     }

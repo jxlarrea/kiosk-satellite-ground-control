@@ -153,3 +153,30 @@ def test_vision_frames_are_kept_and_deleted(tmp_path):
     store.keep_frames = False
     sid = store.save({"kind": "vision", "stats": {}, "frames": [{"n": 0}]}, frames=[(0, b"x")])
     assert store.frame_path(sid, 0) is None and store.get(sid)["frames"] == []
+
+
+def test_sent_stream_preserves_pcm_and_padding_across_follow_ups(tmp_path):
+    import wave
+
+    from ground_control.sessions import SentAudio, without_padding
+
+    store = SessionStore(tmp_path)
+    first = SentAudio(120)
+    first.add(bytes(640), silence=True)
+    speech = np.array([-32767, 1234, 32767], dtype="<i2").tobytes()
+    first.add(speech)
+    first.add(bytes(9600), silence=True)
+    raw = np.zeros(16000, dtype=np.float32)
+    sid = store.save({"mode": "follow", "stats": {}}, raw, first)
+    second = SentAudio(120)
+    second.add(bytes(640), silence=True)
+    second.add(speech)
+    store.append(sid, {"mode": "follow", "stats": {}}, raw, second)
+    path = store.audio_path(sid, "clean")
+    with wave.open(str(path), "rb") as w:
+        assert w.readframes(w.getnframes()) == first.pcm + second.pcm
+    record = store.get(sid)
+    assert record["sent_samples"] == 5446
+    assert record["sent_padding"] == [[0, 320], [323, 4800], [5123, 320]]
+    samples = without_padding(read_wav(path), record)
+    assert np.array_equal(samples * 32768, np.frombuffer(speech + speech, dtype="<i2"))

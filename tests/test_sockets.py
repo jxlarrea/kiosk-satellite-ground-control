@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import io
+import json
 import wave
 
 import numpy as np
@@ -199,21 +199,25 @@ async def test_follow_sends_only_the_users_speech(client, speakers, voice):
     user, tv = voice[speakers[0]]["test"], voice[speakers[2]]["test"]
     anchor = voice[speakers[0]]["enroll"][-int(1.2 * SR):]
     ws = await client.ws_connect("/api/session")
-    await ws.send_json({"type": "start", "token": "good", "ticket": approve(client), "device_id": "k1", "mode": "follow",
+    await ws.send_json({"type": "start", "token": "good", "ticket": approve(client), "device_id": "k1", "mode": "follow", "assistant": "assist",
                         "anchor": base64.b64encode(float_to_pcm16(anchor)).decode()})
     await next_of(ws, "ready")
     audio = np.concatenate([tv[:2 * SR], user[:3 * SR], tv[2 * SR:4 * SR], np.zeros(SR, dtype=np.float32)])
     for c in chunks(audio):
         await ws.send_bytes(float_to_pcm16(c))
     got: list[str] = []
+    stream = bytearray()
     received = 0
     while "turn_end" not in got:
         msg = await asyncio.wait_for(ws.receive(), 10)
         if msg.type == WSMsgType.BINARY:
             assert "turn_start" in got, "audio before the turn started"
+            stream.extend(msg.data)
             received += len(msg.data) // 2
         elif msg.type == WSMsgType.TEXT:
             got.append(msg.json()["type"])
+            if got[-1] == "keepalive":
+                stream.extend(bytes(msg.json()["ms"] * 32))
         else:
             raise AssertionError("socket ended before turn_end")
     assert "speaker" in got
@@ -227,6 +231,14 @@ async def test_follow_sends_only_the_users_speech(client, speakers, voice):
     await asyncio.sleep(0.3)
     sessions = (await (await client.get("/api/sessions", headers=GOOD)).json())["sessions"]
     assert sessions[0]["mode"] == "follow"
+    sid = sessions[0]["id"]
+    saved = client.app[VM].sessions.get(sid)
+    assert saved["sent_samples"] == len(stream) // 2
+    assert saved["sent_padding"][0] == [0, 320]
+    assert saved["sent_padding"][-1][1] == 4800
+    response = await client.get(f"/api/sessions/{sid}/audio/clean", headers=GOOD)
+    with wave.open(io.BytesIO(await response.read()), "rb") as w:
+        assert w.readframes(w.getnframes()) == stream
 
 
 async def test_a_session_keeps_what_the_kiosk_said_about_the_wake_word(client, speakers, voice, monkeypatch):

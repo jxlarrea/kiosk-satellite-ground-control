@@ -68,13 +68,17 @@ def resample(audio: np.ndarray, rate: int) -> np.ndarray:
 
 
 def write_wav(path: Path, audio: np.ndarray) -> None:
+    write_pcm16(path, float_to_pcm16(audio))
+
+
+def write_pcm16(path: Path, pcm: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".part")
     with wave.open(str(tmp), "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(SAMPLE_RATE)
-        w.writeframes(float_to_pcm16(audio))
+        w.writeframes(pcm)
     tmp.replace(path)
 
 

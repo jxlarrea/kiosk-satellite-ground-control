@@ -35,7 +35,7 @@ from .login import HomeAssistantLogin, LoginError
 from .pictures import Pictures
 from .suggestions import Suggestions
 from .service import GroundControl
-from .sessions import new_id
+from .sessions import SentAudio, new_id, without_padding
 from .updates import UpdateCheck
 from .faces import Recognizer
 from .vision_sessions import VisionTracker
@@ -619,16 +619,27 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
         _check_people(vm, device_id, people)
     vm.hub.publish({"type": "session_start", "session": sid, "device_id": device_id, "mode": mode})
 
+    audio_started = False
+    sent = SentAudio(session.cfg.keep_s) if mode == "follow" and vm.sessions.keep_audio else None
+
     async def send(events: list[dict[str, Any]]) -> None:
+        nonlocal audio_started
         for e in events:
             if e["type"] == "audio":
                 if not ws.closed:
-                    await ws.send_bytes(float_to_pcm16(e["audio"]))
+                    pcm = float_to_pcm16(e["audio"])
+                    await ws.send_bytes(pcm)
+                    audio_started = True
+                    if sent is not None:
+                        sent.add(pcm, silence=bool(e.get("keepalive") or e.get("tail")))
                 continue
             if e["type"] == "keepalive":
-                # For the kiosk only: not part of the session's record or the live view.
                 if not ws.closed:
                     await ws.send_json(e)
+                    # Assist kiosks turn this request into silence while
+                    # waiting for the first binary audio packet.
+                    if sent is not None and not audio_started and wake.get("assistant") == "assist":
+                        sent.add(bytes(e["ms"] * 32), silence=True)
                 continue
             kept.append(e)
             if e["type"] != "stats":
@@ -717,12 +728,13 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
                 # Silence at the start of the sent audio that isn't in what the kiosk sent.
                 record["lead_in_s"] = session.lead_in_s
             if getattr(session, "tail_s", 0.0):
-                # Silence sent after each turn that isn't in the saved audio.
+                # Silence after each turn, included in the sent recording.
                 record["tail_s"] = session.tail_s
+        clean = sent if mode == "follow" else session.cleaned_audio()
         if joins:
-            await vm.run(vm.sessions.append, sid, record, session.raw_audio(), session.cleaned_audio())
+            await vm.run(vm.sessions.append, sid, record, session.raw_audio(), clean)
         else:
-            await vm.run(vm.sessions.save, record, session.raw_audio(), session.cleaned_audio(),
+            await vm.run(vm.sessions.save, record, session.raw_audio(), clean,
                          getattr(session, "anchor_audio", None))
         vm.hub.publish({"type": "session_end", "session": sid, "device_id": device_id, "stats": stats})
         if not ws.closed:
@@ -894,7 +906,7 @@ async def session_enroll(request: web.Request) -> web.Response:
     record = vm.sessions.get(sid) or {}
     source = _source(vm, record.get("device_id"), record.get("device_name"))
     try:
-        seconds = await vm.run(vm.people.enroll, pid, read_wav(path), vm.enroll_models(), source)
+        seconds = await vm.run(vm.people.enroll, pid, without_padding(read_wav(path), record), vm.enroll_models(), source)
     except ValueError as err:
         raise web.HTTPBadRequest(text=str(err)) from err
     _LOG.info("added session %s to %s: %.1f s of speech", sid, vm.people.get(pid).name, seconds)
