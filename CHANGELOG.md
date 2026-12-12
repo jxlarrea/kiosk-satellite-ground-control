@@ -2,7 +2,7 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
-## Unreleased
+## v2026.12.6 - 2026-12-11
 
 ### Improvements
 - **Fewer missed wake words in background noise.** The Wake Word Verifier can accept a phrase with one or two unclear sounds when the recording has a distinct foreground voice and a clear ending near detection. The same check applies across wake words and respects your Strictness setting.
