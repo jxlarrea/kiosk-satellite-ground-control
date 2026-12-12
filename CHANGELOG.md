@@ -2,7 +2,7 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
-## Unreleased
+## v2026.12.5 - 2026-12-11
 
 ### Improvements
 - **Better recognition of quiet final S sounds.** The Wake Word Verifier accepts a softer final "s" in phrases like "Hey Jarvis" when the whole phrase meets the Strict setting's pronunciation threshold.
