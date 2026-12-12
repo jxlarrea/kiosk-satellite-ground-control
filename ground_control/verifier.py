@@ -93,6 +93,8 @@ English speakers it stops 61 more than without it. Of 934 phrases that sound
 like "Okay Nabu" and fired microWakeWord, 112 pass with it and 311 without."""
 MIN_SURE = -1.5
 """How clearly the word's sounds are heard, at least, in a wake word that was said."""
+MIN_SURE_IN_NOISE = -2.2
+"""Only for a distinct foreground word with a clear ending and up to two weak sounds."""
 FLOOR = -10.0
 """The most a frame can cost."""
 
@@ -249,6 +251,72 @@ def clearly(heard: np.ndarray) -> float:
 
 
 @dataclass
+class _Match:
+    """The best pronunciation and its alignment, before adding speaker check margins."""
+
+    gap: float
+    sure: float
+    own: list[float]
+    target: list[str]
+    start_s: float
+    end_s: float
+    heard: str
+
+    def bounds(self, samples: int) -> tuple[int, int]:
+        """Include the speaker check margins but exclude any synthetic silence."""
+        return (max(0, int((self.start_s - STRETCH_BEFORE_S) * SR)),
+                min(samples, int((self.end_s + STRETCH_AFTER_S) * SR)))
+
+
+def _stands_out(audio: np.ndarray, fired: int, match: _Match) -> bool:
+    """Check a borderline word against the background before it.
+
+    Require a clear ending and at most two weak sounds. A short phrase
+    or a missing sound gives too little evidence for this check. Never
+    combine this with the allowance for a quiet final /s/.
+    """
+    # Keep Lenient's widest pronunciation tolerance for clear speech.
+    if match.gap < STRICTNESS[2]:
+        return False
+    own = match.own
+    if len(own) < 6 or min(own) < -4.0 or sum(s < -2.5 for s in own) > 2:
+        return False
+    if own[-1] < MIN_LAST or sum(own[-2:]) / 2 < -2.0:
+        return False
+    # A forced alignment can squeeze a phrase into a short fragment of
+    # speech. Allow about two model frames per sound on average.
+    if match.end_s - match.start_s < 0.04 * len(own) or abs(match.end_s - fired / SR) > 0.15:
+        return False
+
+    # Compare 600 ms around detection with 600 ms before the word. Below
+    # a 6 dB rise the speech blends into the background. Above 20 dB
+    # there is little evidence that noise masked the unclear sounds.
+    half = int(0.3 * SR)
+    start, end = int(match.start_s * SR), int(match.end_s * SR)
+    if min(start, fired - half) < 2 * half or fired + half > len(audio):
+        return False
+    background = audio[:2 * half]
+    foreground = audio[fired - half:fired + half]
+    room_power = np.mean(background ** 2)
+    if not 4 * room_power < np.mean(foreground ** 2) <= 100 * room_power:
+        return False
+
+    # A rise in volume alone is common on TV. Look for a burst above
+    # 4 kHz during the match, at least 6 dB above the background in that
+    # band and within 15 dB of the lower frequencies in the same frame.
+    # Require the rise in two consecutive frames within the word.
+    size = int(0.03 * SR)
+    frames = np.lib.stride_tricks.sliding_window_view(audio, size)[::HOP]
+    power = np.abs(np.fft.rfft(frames * np.hanning(size))) ** 2
+    high = power[:, size // 4:].sum(axis=1)
+    low = power[:, :size // 4].sum(axis=1)
+    noise = high[:1 + (len(background) - size) // HOP].mean()
+    word = slice((start + HOP - 1) // HOP, 1 + (end - size) // HOP)
+    burst = (high[word] > 4 * noise) & (high[word] >= 10 ** -1.5 * low[word])
+    return bool(np.any(burst[:-1] & burst[1:]))
+
+
+@dataclass
 class WakeWordCheck:
     """Whether the wake word was said, as the Wake Word Verifier found it."""
 
@@ -335,10 +403,15 @@ class Verifier:
 
     def score(self, audio: np.ndarray, fired: int,
               targets: list[list[str]]) -> tuple[float, float, float, float, list[str], int, int, str] | None:
-        """The gap, how sure, how clear the last sound and how clear the
-        least clear one, for the pronunciation that fits ``audio`` best, with
-        its sounds, the samples its stretch runs from and to and the sounds
-        the model heard there.
+        """Raw scores, pronunciation, speaker check bounds and decoded sounds for offline evaluation."""
+        match = self._match(audio, fired, targets)
+        if match is None:
+            return None
+        return (match.gap, match.sure, match.own[-1], min(match.own), match.target,
+                *match.bounds(len(audio)), match.heard)
+
+    def _match(self, audio: np.ndarray, fired: int, targets: list[list[str]]) -> _Match | None:
+        """The pronunciation that fits ``audio`` best and each sound's confidence.
         ``fired``: where in ``audio`` the engine fired. None when no
         pronunciation fits in the audio."""
         lp = self.log_probs(audio).astype(np.float64)
@@ -357,15 +430,13 @@ class Verifier:
             ids = [self._alike(c) for c in target]
             fits = np.stack([np.clip(np.logaddexp.reduce(rel[:, i], axis=1), FLOOR, 0.0) for i in ids])
             total, a, b, laid = read(fits, rel[:, self.blank], first_end, frames - 1)
-            if a < 0 or (best is not None and total / len(target) <= best[0]):
+            if a < 0 or (best is not None and total / len(target) <= best.gap):
                 continue
             heard = np.stack([np.logaddexp.reduce(lp[a:b + 1][:, i], axis=1) for i in ids])
             # Each sound on its own frames: the best it reaches there.
             own = [float(np.max(np.logaddexp.reduce(lp[on][:, i], axis=1))) for on, i in zip(laid, ids)]
-            best = (total / len(target), clearly(heard), own[-1], min(own), target,
-                    max(0, int((a * frame_s - STRETCH_BEFORE_S) * SR)),
-                    min(len(audio), int((b * frame_s + STRETCH_AFTER_S) * SR)),
-                    self._heard(lp[a: b + 1 + int(round(STRETCH_AFTER_S / frame_s))]))
+            best = _Match(total / len(target), clearly(heard), own, target, a * frame_s, b * frame_s,
+                          self._heard(lp[a: b + 1 + int(round(STRETCH_AFTER_S / frame_s))]))
         return best
 
     def check(self, anchor: np.ndarray, head: np.ndarray, phrase: str, language: str | None = None,
@@ -421,19 +492,24 @@ class Verifier:
         # What came after the engine fired: the rest of the wake clip, then the stream past it.
         after = np.concatenate([anchor[start:], head[len(anchor) - start:]])[: int(AFTER_S * SR)]
         audio = np.concatenate([anchor[a0:start], after]).astype(np.float32)
-        found = self.score(np.pad(audio, (0, pad)) if pad else audio, start - a0, targets)
+        found = self._match(np.pad(audio, (0, pad)) if pad else audio, start - a0, targets)
         if found is None:
             return None
-        gap, sure, last, weakest, target, a, b, heard = found
-        # Keep synthetic silence out of speaker identification.
-        b = min(b, len(audio))
+        gap, sure, target = found.gap, found.sure, found.target
+        last, weakest = found.own[-1], min(found.own)
+        a, b = found.bounds(len(audio))
         stretch = audio[a:b] if b - a >= MIN_STRETCH_S * SR else None
         last_needs = MIN_FINAL_S if target[-1] == "s" and gap >= STRICTNESS[5] else MIN_LAST
-        said = gap >= min_gap and sure >= MIN_SURE and last >= last_needs and weakest >= MIN_HEARD
+        matches = gap >= min_gap and last >= last_needs and weakest >= MIN_HEARD
+        sure_needs = MIN_SURE
+        if matches and MIN_SURE_IN_NOISE <= sure < MIN_SURE and _stands_out(audio, start - a0, found):
+            sure_needs = MIN_SURE_IN_NOISE
+        said = matches and sure >= sure_needs
         _LOG.debug("wake check: trigger %.3f s, recorded tail %.3f s, padding %.3f s, "
                    "gap %.3f/%s, sure %.3f/%s, last %.3f/%s, weakest %.3f/%s",
-                   start / SR, len(after) / SR, pad / SR, gap, min_gap, sure, MIN_SURE,
+                   start / SR, len(after) / SR, pad / SR, gap, min_gap, sure, sure_needs,
                    last, last_needs, weakest, MIN_HEARD)
         return WakeWordCheck(said=said, gap=round(gap, 2), needs=min_gap, sure=round(sure, 2), last=round(last, 2),
-                             last_needs=last_needs, weakest=round(weakest, 2), phonemes="".join(target), heard=heard,
+                             sure_needs=sure_needs, last_needs=last_needs, weakest=round(weakest, 2),
+                             phonemes="".join(target), heard=found.heard,
                              ms=round((time.perf_counter() - t0) * 1000), stretch=stretch)

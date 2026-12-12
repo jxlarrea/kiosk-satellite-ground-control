@@ -199,15 +199,76 @@ def test_only_a_close_match_can_have_a_quiet_final_s(
     # Use the best pronunciation, even if the spelling or another pronunciation differs.
     monkeypatch.setattr(model, "pronunciations", lambda phrase, lang: [list("as"), list("az"), list("aə")])
 
-    def score(audio, fired, targets):
-        return gap, sure, last, weakest, ["a", ending], 0, len(audio), ""
+    def match(audio, fired, targets):
+        return verifier._Match(gap, sure, [weakest, last], ["a", ending], 0, len(audio) / SR, "")
 
-    monkeypatch.setattr(model, "score", score)
+    monkeypatch.setattr(model, "_match", match)
     check = model.check(room(2.2), room(0.3, seed=2), "Custom")
     assert check.said is accepted
     assert check.last_needs == needed
     assert check.needs == verifier.MIN_GAP
     assert not model.check(room(2.2), room(0.3, seed=2), "Custom", min_gap=-0.3, fired=2 * SR).said
+
+
+def noisy_clip(*, level=0.006, burst_at=1.25):
+    """Steady room noise, a louder low tone and a short high-frequency burst."""
+    audio = room(1.7)
+    t = np.arange(len(audio)) / SR
+    audio[t >= 1.1] += level * np.sin(2 * np.pi * 300 * t[t >= 1.1])
+    if burst_at is not None:
+        hit = (t >= burst_at) & (t < burst_at + 0.06)
+        audio[hit] += 0.006 * np.sin(2 * np.pi * 5500 * t[hit])
+    return audio
+
+
+@pytest.mark.parametrize("sounds", ["ɐlɛksə", "tɪmoko", "heɪdʒɑvɪs"])
+def test_noise_check_uses_the_aligned_sounds_and_preserves_strictness(model, monkeypatch, sounds):
+    own = [-1.3] * len(sounds)
+    own[1], own[3] = -3.8, -3.6
+    match = verifier._Match(-0.8, -2.1, own, list(sounds), 1.0, 1.4, "")
+    monkeypatch.setattr(model, "pronunciations", lambda phrase, lang: [match.target])
+    monkeypatch.setattr(model, "_match", lambda audio, fired, targets: match)
+    audio = noisy_clip()
+    check = model.check(audio, audio[:0], "Custom", fired=22400)
+    assert check.said and check.sure == -2.1 and check.sure_needs == -2.2
+    assert check.weakest == -3.8 and check.last == -1.3
+    assert not model.check(audio, audio[:0], "Custom", fired=22400, min_gap=-0.7).said
+    match.gap = -0.9
+    assert not model.check(audio, audio[:0], "Custom", fired=22400).said
+    match.gap = -0.8
+    match.sure = -2.3
+    assert not model.check(audio, audio[:0], "Custom", fired=22400).said
+    match.sure = -2.1
+    # A weaker final /s/ cannot use both allowances, even at the Strict gap.
+    match.gap = -0.4
+    own[-1] = -2.6
+    assert not model.check(audio, audio[:0], "Custom", fired=22400).said
+
+
+def test_noise_check_requires_a_distinct_word_near_detection():
+    match = verifier._Match(-0.7, -2.0, [-1, -3, -1, -3, -1, -1], list("tɪmoko"), 1.1, 1.4, "")
+    assert verifier._stands_out(noisy_clip(), 22400, match)
+    assert not verifier._stands_out(noisy_clip(level=0), 22400, match)
+    assert not verifier._stands_out(noisy_clip(level=0.1), 22400, match)
+    assert not verifier._stands_out(noisy_clip(burst_at=None), 22400, match)
+    assert not verifier._stands_out(noisy_clip(burst_at=1.5), 22400, match)
+    assert not verifier._stands_out(noisy_clip(), 19200, match)
+    assert not verifier._stands_out(noisy_clip()[:25000], 22400, match)
+    match.start_s = 1.2
+    assert not verifier._stands_out(noisy_clip(), 22400, match)
+    match.start_s = 0.5
+    assert not verifier._stands_out(noisy_clip(), 22400, match)
+
+
+@pytest.mark.parametrize("own", [
+    [-1, -3, -1, -1, -1],        # Too few sounds.
+    [-3, -3, -1, -3, -1, -1],    # Too many weak sounds.
+    [-1, -4.5, -1, -3, -1, -1],  # One sound has too little evidence.
+    [-1, -3, -1, -1, -3, -2],    # The ending is unclear.
+])
+def test_noise_cannot_excuse_missing_sounds(own):
+    match = verifier._Match(-0.7, -2.0, own, list("tɪmoko")[:len(own)], 1.1, 1.4, "")
+    assert not verifier._stands_out(noisy_clip(), 22400, match)
 
 
 @needs_espeak
@@ -248,12 +309,12 @@ def test_a_chime_keeps_the_recorded_ending_and_excludes_later_speech(tail_ms):
         def pronunciations(self, phrase, language):
             return [list("heɪdʒɑɹvɪs")]
 
-        def score(self, audio, fired, targets):
+        def _match(self, audio, fired, targets):
             assert fired == 22400
             assert len(audio) == 27200
             assert np.array_equal(audio[:len(recorded)], recorded)
             assert not audio[len(recorded):].any()
-            return 0, 0, 0, 0, targets[0], 0, len(audio), ""
+            return verifier._Match(0, 0, [0] * len(targets[0]), targets[0], 0, len(audio) / SR, "")
 
     result = Capture().check(clip, later, "Hey Jarvis")
     assert result.said
