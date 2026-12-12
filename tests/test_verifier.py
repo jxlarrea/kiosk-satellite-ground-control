@@ -9,6 +9,7 @@ isn't installed.
 from __future__ import annotations
 
 import subprocess
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -200,7 +201,7 @@ def test_only_a_close_match_can_have_a_quiet_final_s(
     monkeypatch.setattr(model, "pronunciations", lambda phrase, lang: [list("as"), list("az"), list("aə")])
 
     def match(audio, fired, targets):
-        return verifier._Match(gap, sure, [weakest, last], ["a", ending], 0, len(audio) / SR, "")
+        return verifier._Match(gap, sure, [weakest, last], ["a", ending], 0, len(audio) / SR, "", 0.02)
 
     monkeypatch.setattr(model, "_match", match)
     check = model.check(room(2.2), room(0.3, seed=2), "Custom")
@@ -225,7 +226,7 @@ def noisy_clip(*, level=0.006, burst_at=1.25):
 def test_noise_check_uses_the_aligned_sounds_and_preserves_strictness(model, monkeypatch, sounds):
     own = [-1.3] * len(sounds)
     own[1], own[3] = -3.8, -3.6
-    match = verifier._Match(-0.8, -2.1, own, list(sounds), 1.0, 1.4, "")
+    match = verifier._Match(-0.8, -2.1, own, list(sounds), 1.0, 1.4, "", 0.02)
     monkeypatch.setattr(model, "pronunciations", lambda phrase, lang: [match.target])
     monkeypatch.setattr(model, "_match", lambda audio, fired, targets: match)
     audio = noisy_clip()
@@ -246,7 +247,7 @@ def test_noise_check_uses_the_aligned_sounds_and_preserves_strictness(model, mon
 
 
 def test_noise_check_requires_a_distinct_word_near_detection():
-    match = verifier._Match(-0.7, -2.0, [-1, -3, -1, -3, -1, -1], list("tɪmoko"), 1.1, 1.4, "")
+    match = verifier._Match(-0.7, -2.0, [-1, -3, -1, -3, -1, -1], list("tɪmoko"), 1.1, 1.4, "", 0.02)
     assert verifier._stands_out(noisy_clip(), 22400, match)
     assert not verifier._stands_out(noisy_clip(level=0), 22400, match)
     assert not verifier._stands_out(noisy_clip(level=0.1), 22400, match)
@@ -267,8 +268,139 @@ def test_noise_check_requires_a_distinct_word_near_detection():
     [-1, -3, -1, -1, -3, -2],    # The ending is unclear.
 ])
 def test_noise_cannot_excuse_missing_sounds(own):
-    match = verifier._Match(-0.7, -2.0, own, list("tɪmoko")[:len(own)], 1.1, 1.4, "")
+    match = verifier._Match(-0.7, -2.0, own, list("tɪmoko")[:len(own)], 1.1, 1.4, "", 0.02)
     assert not verifier._stands_out(noisy_clip(), 22400, match)
+
+
+def test_duration_includes_the_last_frame_but_needs_a_distinct_ending():
+    # Twelve 21 ms frames cover 252 ms. Their starts are only 231 ms apart.
+    match = verifier._Match(-0.6, -1.8, [-1, -3, -1, -3, -1, -1], list("tɪmoko"), 1.17, 1.401, "", 0.021)
+    assert match.duration_s == pytest.approx(0.252)
+    audio = noisy_clip()
+    assert not verifier._stands_out(audio, 22400, match)  # Ongoing speech.
+    audio[-1600:] = room(0.1)
+    assert verifier._stands_out(audio, 22400, match)
+    assert not verifier._stands_out(audio, 22400, replace(match, start_s=1.191))
+    assert not verifier._stands_out(audio[:23000], 22400, match)
+
+
+@pytest.fixture
+def quiet_match():
+    return verifier._Match(-1.2, -1.4, [-1, -3, -1, -3, -1, -1], list("tɪmoko"), 1.1, 1.4, "first", 0.021)
+
+
+def test_quiet_retry_respects_strictness_and_preserves_the_original_recording(model, monkeypatch, quiet_match):
+    audio = noisy_clip()
+    audio[-1600:] = room(0.1)
+    audio[3000] = 0.4  # Less than 12 dB of headroom.
+    original = audio.copy()
+    retry = replace(quiet_match, gap=-0.95, sure=-1.2, start_s=1.12, heard="retry")
+    calls = []
+
+    def match(x, fired, targets):
+        calls.append(x)
+        return quiet_match if len(calls) == 1 else retry
+
+    monkeypatch.setattr(model, "pronunciations", lambda phrase, lang: [quiet_match.target])
+    monkeypatch.setattr(model, "_match", match)
+    check = model.check(audio, audio[:0], "Custom", fired=22400)
+    assert check.said and check.heard == "retry" and check.gap == -0.95
+    assert len(calls) == 2 and np.allclose(calls[1], original * 2.5)
+    assert np.array_equal(audio, original)
+    a, b = quiet_match.bounds(len(audio))
+    assert np.array_equal(check.stretch, original[a:b])
+    calls.clear()
+    quiet_match.gap = -1.05
+    strict = model.check(audio, audio[:0], "Custom", fired=22400, min_gap=-0.85)
+    assert len(calls) == 2 and not strict.said and strict.heard == "first"
+
+
+def test_retry_can_recover_a_quiet_word_in_noise(model, monkeypatch, quiet_match):
+    audio = noisy_clip()
+    audio[-1600:] = room(0.1)
+    first = replace(quiet_match, gap=-0.6, sure=-2.23)
+    retry = replace(first, sure=-2.01)
+    calls = []
+
+    def match(x, fired, targets):
+        calls.append(x)
+        return first if len(calls) == 1 else retry
+
+    monkeypatch.setattr(model, "pronunciations", lambda phrase, lang: [first.target])
+    monkeypatch.setattr(model, "_match", match)
+    check = model.check(audio, audio[:0], "Custom", fired=22400)
+    assert check.said and check.sure == -2.01 and check.sure_needs == -2.2
+    assert len(calls) == 2 and np.allclose(calls[1], audio * 4)
+
+
+@pytest.mark.parametrize(("first_scores", "retry_scores"), [
+    ((-0.84, -1.54), (-0.94, -1.38)),  # The speech is clearer but the pronunciation is worse.
+    ((-1.2, -1.2), (-0.95, -1.4)),     # The pronunciation is closer but the speech is less clear.
+])
+def test_retry_cannot_trade_clarity_for_pronunciation(model, monkeypatch, quiet_match, first_scores, retry_scores):
+    audio = noisy_clip(burst_at=None)
+    audio[-1600:] = room(0.1)
+    scores = iter([first_scores, retry_scores])
+
+    def match(x, fired, targets):
+        gap, sure = next(scores)
+        return replace(quiet_match, gap=gap, sure=sure)
+
+    monkeypatch.setattr(model, "pronunciations", lambda phrase, lang: [quiet_match.target])
+    monkeypatch.setattr(model, "_match", match)
+    check = model.check(audio, audio[:0], "Custom", fired=22400)
+    assert next(scores, None) is None
+    assert not check.said and (check.gap, check.sure) == first_scores
+
+
+def test_no_retry_for_clear_speech_continuous_audio_or_distant_matches(model, monkeypatch, quiet_match):
+    calls = []
+    monkeypatch.setattr(model, "pronunciations", lambda phrase, lang: [quiet_match.target])
+
+    def match(x, fired, targets):
+        calls.append(x)
+        return candidate
+
+    monkeypatch.setattr(model, "_match", match)
+    continuous = noisy_clip()
+    quiet = continuous.copy()
+    quiet[-1600:] = room(0.1)
+    for clip, candidate, said in [
+        (continuous, quiet_match, False),
+        (quiet, replace(quiet_match, gap=-0.4), True),
+        (quiet, replace(quiet_match, gap=-1.9), False),
+        (quiet, replace(quiet_match, sure=-2.0), False),
+        (quiet, replace(quiet_match, gap=-0.6, sure=-2.5), False),
+        (quiet, replace(quiet_match, own=[-1] * 5 + [-2.6]), False),
+        (quiet, replace(quiet_match, end_s=1.31), False),
+        (quiet * 0.01, quiet_match, False),
+        (quiet * 20, quiet_match, False),
+    ]:
+        calls.clear()
+        assert model.check(clip, clip[:0], "Custom", fired=22400).said is said
+        assert len(calls) == 1
+
+
+@pytest.mark.parametrize("change", [
+    {"start_s": 1.0}, {"end_s": 1.48}, {"target": list("tɪmoka")}, {"own": [-1] * 5 + [-2.6]}, None,
+])
+def test_retry_cannot_change_the_word_or_skip_a_rejection(model, monkeypatch, quiet_match, change):
+    audio = noisy_clip()
+    audio[-1600:] = room(0.1)
+    calls = []
+
+    def match(x, fired, targets):
+        calls.append(x)
+        if len(calls) == 1:
+            return quiet_match
+        if change is None:
+            raise RuntimeError("retry failed")
+        return replace(quiet_match, gap=-0.1, heard="other", **change)
+
+    monkeypatch.setattr(model, "pronunciations", lambda phrase, lang: [quiet_match.target])
+    monkeypatch.setattr(model, "_match", match)
+    check = model.check(audio, audio[:0], "Custom", fired=22400)
+    assert len(calls) == 2 and not check.said and check.heard == "first"
 
 
 @needs_espeak
@@ -314,7 +446,7 @@ def test_a_chime_keeps_the_recorded_ending_and_excludes_later_speech(tail_ms):
             assert len(audio) == 27200
             assert np.array_equal(audio[:len(recorded)], recorded)
             assert not audio[len(recorded):].any()
-            return verifier._Match(0, 0, [0] * len(targets[0]), targets[0], 0, len(audio) / SR, "")
+            return verifier._Match(0, 0, [0] * len(targets[0]), targets[0], 0, len(audio) / SR, "", 0.02)
 
     result = Capture().check(clip, later, "Hey Jarvis")
     assert result.said

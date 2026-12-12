@@ -30,7 +30,9 @@ since a command can follow in one breath. A phrase with another last sound
 ("Ok Novu" for "Ok Nova") would otherwise get by with the wake word ending
 just before it.
 
-The wake word counts as said with all four high enough.
+The wake word counts as said with all four high enough. A quiet near miss
+can get one more check at a higher level if the recording has a distinct
+ending. The same thresholds apply to the second check.
 
 It works for any wake word of any engine and needs nothing made for the word:
 only its text.
@@ -95,6 +97,8 @@ MIN_SURE = -1.5
 """How clearly the word's sounds are heard, at least, in a wake word that was said."""
 MIN_SURE_IN_NOISE = -2.2
 """Only for a distinct foreground word with a clear ending and up to two weak sounds."""
+MIN_SOUND_S = 0.04
+"""Average duration per sound for a borderline match, about two model frames."""
 FLOOR = -10.0
 """The most a frame can cost."""
 
@@ -261,6 +265,12 @@ class _Match:
     start_s: float
     end_s: float
     heard: str
+    frame_s: float
+
+    @property
+    def duration_s(self) -> float:
+        # Both timestamps mark the start of a frame, including the last one.
+        return self.end_s - self.start_s + self.frame_s
 
     def bounds(self, samples: int) -> tuple[int, int]:
         """Include the speaker check margins but exclude any synthetic silence."""
@@ -268,24 +278,35 @@ class _Match:
                 min(samples, int((self.end_s + STRETCH_AFTER_S) * SR)))
 
 
-def _stands_out(audio: np.ndarray, fired: int, match: _Match) -> bool:
-    """Check a borderline word against the background before it.
-
-    Require a clear ending and at most two weak sounds. A short phrase
-    or a missing sound gives too little evidence for this check. Never
-    combine this with the allowance for a quiet final /s/.
-    """
-    # Keep Lenient's widest pronunciation tolerance for clear speech.
-    if match.gap < STRICTNESS[2]:
-        return False
+def _plausible_word(match: _Match, fired: int) -> bool:
+    """Require a clear ending and enough time and evidence for the sounds."""
     own = match.own
     if len(own) < 6 or min(own) < -4.0 or sum(s < -2.5 for s in own) > 2:
         return False
     if own[-1] < MIN_LAST or sum(own[-2:]) / 2 < -2.0:
         return False
-    # A forced alignment can squeeze a phrase into a short fragment of
-    # speech. Allow about two model frames per sound on average.
-    if match.end_s - match.start_s < 0.04 * len(own) or abs(match.end_s - fired / SR) > 0.15:
+    return match.duration_s >= MIN_SOUND_S * len(own) and abs(match.end_s - fired / SR) <= 0.15
+
+
+def _level_drops(audio: np.ndarray, match: _Match) -> bool:
+    """Avoid treating a fragment of ongoing speech as a separate wake word."""
+    start = int(match.start_s * SR)
+    end = int((match.end_s + match.frame_s) * SR)
+    tail = int(0.1 * SR)
+    if end <= start or end + tail > len(audio):
+        return False
+    return bool(2 * np.mean(audio[-tail:] ** 2) < np.mean(audio[start:end] ** 2))
+
+
+def _stands_out(audio: np.ndarray, fired: int, match: _Match) -> bool:
+    """Check a borderline word against the background before it."""
+    # Keep Lenient's widest pronunciation tolerance for clear speech.
+    if match.gap < STRICTNESS[2] or not _plausible_word(match, fired):
+        return False
+    # When only the final frame brings the word up to the minimum
+    # duration, require a drop in level after it. Longer matches can
+    # still run straight into a command.
+    if match.end_s - match.start_s < MIN_SOUND_S * len(match.own) and not _level_drops(audio, match):
         return False
 
     # Compare 600 ms around detection with 600 ms before the word. Below
@@ -314,6 +335,17 @@ def _stands_out(audio: np.ndarray, fired: int, match: _Match) -> bool:
     word = slice((start + HOP - 1) // HOP, 1 + (end - size) // HOP)
     burst = (high[word] > 4 * noise) & (high[word] >= 10 ** -1.5 * low[word])
     return bool(np.any(burst[:-1] & burst[1:]))
+
+
+def _decision(audio: np.ndarray, fired: int, match: _Match, min_gap: float) -> tuple[bool, float, float]:
+    """The verdict and the clarity and final sound thresholds used for it."""
+    soft_s = match.target[-1] == "s" and match.gap >= STRICTNESS[5]
+    last_needs = MIN_FINAL_S if soft_s else MIN_LAST
+    fits = match.gap >= min_gap and match.own[-1] >= last_needs and min(match.own) >= MIN_HEARD
+    sure_needs = MIN_SURE
+    if fits and MIN_SURE_IN_NOISE <= match.sure < MIN_SURE and _stands_out(audio, fired, match):
+        sure_needs = MIN_SURE_IN_NOISE
+    return fits and match.sure >= sure_needs, sure_needs, last_needs
 
 
 @dataclass
@@ -436,8 +468,42 @@ class Verifier:
             # Each sound on its own frames: the best it reaches there.
             own = [float(np.max(np.logaddexp.reduce(lp[on][:, i], axis=1))) for on, i in zip(laid, ids)]
             best = _Match(total / len(target), clearly(heard), own, target, a * frame_s, b * frame_s,
-                          self._heard(lp[a: b + 1 + int(round(STRETCH_AFTER_S / frame_s))]))
+                          self._heard(lp[a: b + 1 + int(round(STRETCH_AFTER_S / frame_s))]), frame_s)
         return best
+
+    def _retry_quiet(self, audio: np.ndarray, fired: int, targets: list[list[str]],
+                     first: _Match, min_gap: float) -> _Match | None:
+        """Retry one borderline score on a louder copy of the same recording."""
+        if first.gap < min_gap - 0.25 or first.sure < MIN_SURE_IN_NOISE - 0.2:
+            return None
+        if first.gap < min_gap and first.sure < MIN_SURE:
+            return None
+        if not _plausible_word(first, fired) or not _level_drops(audio, first):
+            return None
+        # Only between -60 and -30 dBFS. Limit gain to 12 dB and leave
+        # the original samples untouched for speaker identification.
+        if not 1e-6 <= np.mean(audio ** 2) < 1e-3:
+            return None
+        gain = min(4.0, 1.0 / float(np.max(np.abs(audio))))
+        if gain <= 1.0:
+            return None
+        _LOG.debug("retrying quiet wake word at %.2fx gain, original gap %.3f, clarity %.3f",
+                   gain, first.gap, first.sure)
+        try:
+            retry = self._match(audio * gain, fired, targets)
+        except Exception:
+            # The optional retry must never turn a rejection into a skipped check.
+            _LOG.exception("retrying a quiet wake word failed")
+            return None
+        if retry is None or retry.target != first.target or not _plausible_word(retry, fired):
+            return None
+        # Louder competing speech can sound clearer while fitting the
+        # wake word less closely. Both scores must hold or improve.
+        if retry.gap < first.gap or retry.sure < first.sure:
+            return None
+        if abs(retry.start_s - first.start_s) > 0.06 or abs(retry.end_s - first.end_s) > 0.06:
+            return None
+        return retry
 
     def check(self, anchor: np.ndarray, head: np.ndarray, phrase: str, language: str | None = None,
               min_gap: float = MIN_GAP, fired: int | None = None) -> WakeWordCheck | None:
@@ -492,19 +558,22 @@ class Verifier:
         # What came after the engine fired: the rest of the wake clip, then the stream past it.
         after = np.concatenate([anchor[start:], head[len(anchor) - start:]])[: int(AFTER_S * SR)]
         audio = np.concatenate([anchor[a0:start], after]).astype(np.float32)
-        found = self._match(np.pad(audio, (0, pad)) if pad else audio, start - a0, targets)
+        trigger = start - a0
+        found = self._match(np.pad(audio, (0, pad)) if pad else audio, trigger, targets)
         if found is None:
             return None
-        gap, sure, target = found.gap, found.sure, found.target
-        last, weakest = found.own[-1], min(found.own)
         a, b = found.bounds(len(audio))
         stretch = audio[a:b] if b - a >= MIN_STRETCH_S * SR else None
-        last_needs = MIN_FINAL_S if target[-1] == "s" and gap >= STRICTNESS[5] else MIN_LAST
-        matches = gap >= min_gap and last >= last_needs and weakest >= MIN_HEARD
-        sure_needs = MIN_SURE
-        if matches and MIN_SURE_IN_NOISE <= sure < MIN_SURE and _stands_out(audio, start - a0, found):
-            sure_needs = MIN_SURE_IN_NOISE
-        said = matches and sure >= sure_needs
+        said, sure_needs, last_needs = _decision(audio, trigger, found, min_gap)
+        if not said and not pad:
+            retry = self._retry_quiet(audio, trigger, targets, found, min_gap)
+            if retry is not None:
+                verdict = _decision(audio, trigger, retry, min_gap)
+                if verdict[0]:
+                    found = retry
+                    said, sure_needs, last_needs = verdict
+        gap, sure, target = found.gap, found.sure, found.target
+        last, weakest = found.own[-1], min(found.own)
         _LOG.debug("wake check: trigger %.3f s, recorded tail %.3f s, padding %.3f s, "
                    "gap %.3f/%s, sure %.3f/%s, last %.3f/%s, weakest %.3f/%s",
                    start / SR, len(after) / SR, pad / SR, gap, min_gap, sure, sure_needs,

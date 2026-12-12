@@ -181,7 +181,7 @@ We replayed a five-second command with TV audio before and after it, using 80 ms
 
 - **Recognition** measures the processing time to identify the speaker from the command when the wake word is too short to identify them. A clear wake word can identify the speaker before the command starts.
 - **Trimming** is the time to decide the command is over once the user stops. The command ends there no matter what the TV is doing.
-- **Wake Word Verifier** is the time to check that the wake word was said. It runs once 0.3 seconds into the command while the command's first audio is still held for the voice check. It adds nothing at the end of the command.
+- **Wake Word Verifier** measures one check, which starts 0.3 seconds into the command. If a quiet wake word narrowly misses verification, Ground Control may check a louder copy once. Both checks use the same recording.
 - **Wake Word Aligner** is the time to find where the wake word ends. It runs once about a second into the command while the command's first audio is still held for the voice check. It adds nothing at the end of the command.
 - **Isolation** runs once the command ends. On a CPU it uses a version of the model made for the CPU (LSTMs in 8 bits). That version is twice as fast and gives nearly identical results.
 - **End of command** is the sum of the Trimming and Isolation times before rounding. It excludes the wait for enough audio to decide that speech has ended.

@@ -2,6 +2,11 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
+## Unreleased
+
+### Fixes
+- **Fewer missed quiet or short wake words.** Ground Control counts the last audio frame when measuring a short wake word. If a quiet recording narrowly misses verification, Ground Control can check a louder copy once. Both checks use the same Strictness setting. The new checks require a drop in volume after the word to help reject ongoing speech during calls.
+
 ## v2026.12.6 - 2026-12-11
 
 ### Improvements
