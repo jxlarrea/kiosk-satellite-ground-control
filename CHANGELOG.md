@@ -2,7 +2,7 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
-## Unreleased
+## v2026.12.9 - 2026-12-13
 
 ### Improvements
 - **Finished speaking detection (#39).** Ground Control ends a command after 0.7 seconds of the user's silence, so a pause to think in the middle of a sentence could cut it short. The new **Finished speaking detection** setting under **Settings > Voice Match > Trimming** has a Relaxed step that ends the command after 1.25 seconds. Every reply then comes about half a second later. With a TV on, a command can also end a few seconds late and include some of the TV's speech. Default stays at 0.7 seconds.
