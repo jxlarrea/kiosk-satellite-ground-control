@@ -870,15 +870,20 @@ class Follow:
         if self._ref is None and self._ref_kind != "household":
             return "user"
         center = (fs + fe) // 2
-        near = [c for c in self._checks if abs(c[0] - center) <= self._win * 6 // 10]
+        near = [i for i, c in enumerate(self._checks) if abs(c[0] - center) <= self._win * 6 // 10]
         if near:
-            at, score = min(near, key=lambda c: abs(c[0] - center))
+            idx = min(near, key=lambda i: abs(self._checks[i][0] - center))
+            at, score = self._checks[idx]
             if score < self.model.other_threshold and self._waiting_for_household(final):
                 return None
             start = self._start_line()
             self._label_score = score
-            if score < (start or self.model.other_threshold):
-                return "other"
+            line = start or self.model.other_threshold
+            if score < line:
+                alone = self._alone_low(idx, line, f, final)
+                if alone is None:
+                    return None
+                return "user" if alone else "other"
             if start is not None:
                 # A turn after the first would start here.
                 other = self._closer_to_other(at, f, final)
@@ -910,6 +915,26 @@ class Follow:
             return None
         line = self._start_line() or self.model.other_threshold - 0.05
         return "user" if score >= line else "other"
+
+    def _alone_low(self, idx: int, line: float, f: int, final: bool) -> bool | None:
+        """Whether low check ``idx`` is a single dip inside a confirmed turn
+        rather than two low checks in a row. None to wait for the next check."""
+        if not self.in_turn or self._tentative:
+            return False
+        at, _ = self._checks[idx]
+        if not final and idx + 1 == len(self._checks) and self.n < at + self._win // 2 + self._cadence:
+            return None
+        step = self._cadence + self._win // 2
+        prev_near = idx > 0 and at - self._checks[idx - 1][0] <= step
+        next_near = idx + 1 < len(self._checks) and self._checks[idx + 1][0] - at <= step
+        if (prev_near and self._checks[idx - 1][1] < line) or (next_near and self._checks[idx + 1][1] < line):
+            return False
+        if next_near:
+            return True
+        if prev_near:
+            r0, _ = self._run(f)
+            return r0 * FRAME - self._heard_user_end <= int(self.cfg.tail_keep_s * SR)
+        return False
 
     def _closer_to_other(self, at: int, f: int, final: bool) -> bool | None:
         """Whether the speech a turn after the first would start on, at the

@@ -450,6 +450,65 @@ def test_a_later_turn_needs_a_clearer_voice_than_staying_in_one(household, speak
     assert label(start + 0.01, in_turn=False, turns=1) == "user"
 
 
+def test_a_single_low_check_inside_a_turn_does_not_drop_a_word(tmp_path, speakers, voice, vad, embedder):
+    """Ground Control #39: on the Light model each check covers 0.5 s, longer
+    than ``tail_keep_s`` (0.25 s). A short pause before a word skips
+    ``tail_keep_s`` altogether. One check under ``other_threshold`` in the
+    middle of a sentence or on the end of the last word stays the user's. Two
+    in a row or a lone low burst after a pause still count as another voice."""
+    light = SPEAKER_MODELS["light"]
+    people = People(tmp_path, vad)
+    ana = people.add("Ana")
+    people.enroll(ana.id, voice[speakers[0]]["enroll"], {"light": embedder})
+    user = held_out(speakers[0])
+    s = (Script().add("user", user[2 * SR:int(3.4 * SR)]).add("quiet", silence(0.1))
+         .add("user", user[int(3.5 * SR):int(5.2 * SR)]).add("quiet", silence(1.5)))
+
+    def play(low_indices: set[int]):
+        f = Follow(FollowConfig(), light, embedder, vad, people, anchor=anchor_of(user))
+        orig_check = f._maybe_check
+
+        def forced_check(end: int) -> None:
+            before = len(f._checks)
+            orig_check(end)
+            if len(f._checks) > before and before in low_indices:
+                at, _ = f._checks[-1]
+                f._checks[-1] = (at, light.other_threshold - 0.06)
+
+        f._maybe_check = forced_check
+        events = [e for c in chunks(s.audio) for e in f.feed(c)] + f.finish()
+        return events, f
+
+    # One low check in the middle of the command drops nothing.
+    events, f = play({1})
+    assert not of(events, "other_voice") and f.dropped_s == 0.0
+    assert s.speech_share("user", f.released, vad) >= 0.95
+
+    # One low check at the end of the user's speech drops nothing either.
+    last_idx = sum(1 for p in f.timeline if p["kind"] == "check") - 1
+    events_tail, f_tail = play({last_idx})
+    assert not of(events_tail, "other_voice") and f_tail.dropped_s == 0.0
+    assert s.speech_share("user", f_tail.released, vad) >= 0.95
+
+    # Two low checks in a row still leave that stretch out as another voice.
+    events_two, f_two = play({1, 2})
+    assert of(events_two, "other_voice") and f_two.dropped_s > 0.2
+    assert s.speech_share("user", f_two.released, vad) < 0.85
+
+    # A lone low check after a pause at the end of a turn is still another voice.
+    # While live audio could still bring the next check, _label waits for it.
+    f_edge = Follow(FollowConfig(), light, embedder, vad, people, anchor=anchor_of(user))
+    f_edge._speech = [True] * 30 + [False] * 16 + [True] * 15
+    f_edge.in_turn, f_edge.turns = True, 1
+    f_edge._heard_user_end = 30 * FRAME
+    at = 53 * FRAME
+    f_edge._checks = [(20 * FRAME, 0.45), (at, 0.15)]
+    f_edge.n = at + f_edge._win // 2 + f_edge._cadence - FRAME
+    assert f_edge._label(46, final=False) is None
+    f_edge.n += 2 * FRAME
+    assert f_edge._label(46, final=False) == "other"
+
+
 class Counted:
     """The speaker model, with the length of everything it was asked to embed."""
 
