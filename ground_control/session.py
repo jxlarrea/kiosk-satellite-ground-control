@@ -36,6 +36,25 @@ from .vad import FRAME, VadModel
 
 SR = SAMPLE_RATE
 
+FINISHED_SPEAKING = {"default": 0.7, "relaxed": 1.25}
+"""How much silence from the user ends a command, by the Finished speaking
+detection setting (``GroundControl.finished_speaking``). The names and the
+seconds are Home Assistant's own for Default and Relaxed.
+
+Home Assistant's Aggressive (0.25 s) has no step here. With Trimming the end
+of a turn is known about 0.83 s after the last word at 0.7 s of silence or any
+less, the time it takes to tell whose speech it was. Of 360 saved commands,
+0.25 s cut 32 short at a pause and 0.5 s cut 10, and neither ended one sooner.
+
+At 1.25 s the end is known 1.34 s after the last word. With a TV talking
+after the command, its speech now and then counts as the user's and holds the
+turn open: 14 of 193 saved first turns ended 1 to 4.3 s later. Without
+Isolation the text sent changed in 12 of 354 saved commands, about half of
+them for the worse. With it, as many commands had a fault as at 0.7 s.
+
+A 2 s step was tried and left out: 30 of 193 first turns ended late and
+commands were replaced by the TV's speech, with Isolation and without."""
+
 
 @dataclass
 class SessionConfig:

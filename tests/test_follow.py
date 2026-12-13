@@ -183,6 +183,23 @@ def test_without_an_anchor_the_first_voice_is_the_user(household, speakers, voic
     assert s.released_from("tv", f.released) <= 0.5
 
 
+def test_a_pause_to_think_stays_in_the_command_at_relaxed(household, speakers, voice, vad, embedder):
+    """Ground Control #39: a second of quiet in the middle of a sentence ends the
+    command at Default and stays inside it at Relaxed."""
+    from ground_control.session import FINISHED_SPEAKING
+
+    people, _, _ = household
+    user = held_out(speakers[0])
+    s = Script().add("user", user[2 * SR:4 * SR]).add("quiet", silence(1.0)).add("user", user[4 * SR:6 * SR])
+    s.add("quiet", silence(2.0))
+    events, _ = run(people, embedder, vad, s, anchor=anchor_of(user), eos_silence_s=FINISHED_SPEAKING["default"])
+    assert of(events, "turn_end")[0]["t"] < 2.5
+    events, f = run(people, embedder, vad, s, anchor=anchor_of(user), eos_silence_s=FINISHED_SPEAKING["relaxed"])
+    assert len(of(events, "turn_start")) == 1 and len(of(events, "turn_end")) == 1
+    assert of(events, "turn_end")[0]["t"] > 4.5
+    assert s.speech_share("user", f.released, vad) >= 0.9
+
+
 def test_a_pause_is_shortened_but_kept(household, speakers, voice, vad, embedder):
     people, _, _ = household
     user = held_out(speakers[0])

@@ -421,6 +421,40 @@ def test_silence_after_the_last_word_is_a_setting_that_is_on(cfg):
         vm.close()
 
 
+def test_finished_speaking_detection_is_a_setting_with_a_longer_step(cfg):
+    """Ground Control #39: 0.7 s of silence ends a command unless the setting is Relaxed, with Trimming and without."""
+    from ground_control.service import GroundControl
+
+    vm = GroundControl(cfg)
+    try:
+        s = vm.settings()
+        assert s["finished_speaking"] == "default"
+        assert s["finished_speaking_choices"] == {"default": 0.7, "relaxed": 1.25}
+        assert vm.new_follow().cfg.eos_silence_s == 0.7 and vm.new_session().cfg.eos_silence_s == 0.7
+        vm.update_settings({"finished_speaking": "relaxed"})
+        assert vm.settings()["finished_speaking"] == "relaxed"
+        assert vm.new_follow().cfg.eos_silence_s == 1.25 and vm.new_session().cfg.eos_silence_s == 1.25
+        again = GroundControl(cfg)
+        assert again.finished_speaking == "relaxed" and again.new_follow().cfg.eos_silence_s == 1.25
+        again.close()
+        # No step under the default: a shorter silence cut commands at a pause and ended none sooner.
+        # None over Relaxed: at 2 s a TV's speech replaced commands.
+        for step in ("aggressive", "very_relaxed"):
+            with pytest.raises(ValueError):
+                vm.update_settings({"finished_speaking": step})
+        assert vm.finished_speaking == "relaxed"
+        # A step saved by a build that had it starts as Default.
+        vm._save(finished_speaking="very_relaxed")
+        old = GroundControl(cfg)
+        assert old.finished_speaking == "default" and old.new_follow().cfg.eos_silence_s == 0.7
+        old.close()
+        vm._save(finished_speaking="relaxed")
+        vm.update_settings({"finished_speaking": "default"})
+        assert vm.new_follow().cfg.eos_silence_s == 0.7
+    finally:
+        vm.close()
+
+
 def test_short_answers_follow_what_the_kiosk_says_and_the_setting(cfg):
     """A reply to something Home Assistant asked can be a short answer. A
     kiosk that doesn't say how the turn started leaves it to whether a wake

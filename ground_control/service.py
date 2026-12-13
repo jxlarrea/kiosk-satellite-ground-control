@@ -27,7 +27,7 @@ from .models import (ALIGNER_FILE, ALIGNER_SHA256, ISOLATOR_CPU_FILE, ISOLATOR_C
                      verified_path)
 from .hub import Hub
 from .people import People
-from .session import Session, SessionConfig
+from .session import FINISHED_SPEAKING, Session, SessionConfig
 from .faces import Faces
 from .sessions import SessionStore
 from .vad import VadModel
@@ -111,6 +111,10 @@ class GroundControl:
         self.tail_silence = bool(saved.get("tail_silence", True))
         """Send a little silence after each command's last audio, for speech
         to text that needs audio after the last word (``FollowConfig.tail_silence_s``)."""
+        chosen = saved.get("finished_speaking")
+        self.finished_speaking = chosen if chosen in FINISHED_SPEAKING else "default"
+        """How long a pause ends a command: ``default`` or ``relaxed``
+        (``session.FINISHED_SPEAKING``). For every kiosk, with Trimming or without."""
         self.short_answers = bool(saved.get("short_answers", True))
         """Take a short reply to a question Home Assistant asked when it
         sounds like one of the people the kiosk answers (``FollowConfig.short_answers``)."""
@@ -191,6 +195,8 @@ class GroundControl:
                 "short_answers": self.short_answers,
                 "tail_silence": self.tail_silence,
                 "tail_silence_s": self._tail_silence_s(),
+                "finished_speaking": self.finished_speaking,
+                "finished_speaking_choices": dict(FINISHED_SPEAKING),
                 "vision_models": dict(self.vision_keys),
                 "vision_defaults": self._vision_defaults(),
                 "vision_choices": {f: {k: VISION_MODELS[f][k].label for k in keys}
@@ -248,6 +254,11 @@ class GroundControl:
             self.short_answers = out["short_answers"] = bool(values["short_answers"])
         if "tail_silence" in values:
             self.tail_silence = out["tail_silence"] = bool(values["tail_silence"])
+        if "finished_speaking" in values:
+            key = values["finished_speaking"]
+            if key not in FINISHED_SPEAKING:
+                raise ValueError("finished_speaking must be one of " + ", ".join(FINISHED_SPEAKING))
+            self.finished_speaking = out["finished_speaking"] = str(key)
         if "face_threshold" in values:
             v = float(values["face_threshold"])
             if not 0.0 < v < 1.0:
@@ -503,7 +514,8 @@ class GroundControl:
         return self._embedders[key]
 
     def new_session(self, **options: object) -> Session:
-        cfg = SessionConfig(**{k: v for k, v in options.items() if v is not None})
+        cfg = SessionConfig(**{"eos_silence_s": FINISHED_SPEAKING[self.finished_speaking],
+                               **{k: v for k, v in options.items() if v is not None}})
         return Session(cfg, self.model, self.active, self.vad, self.people)
 
     def new_follow(self, policy: str = "anyone", anchor=None, people: tuple[str, ...] = (),
@@ -545,7 +557,8 @@ class GroundControl:
                 late = isinstance(engine, str) and engine.strip().lower() != "vswakeword"
 
         cfg = FollowConfig(policy=policy, people=people, short_answers=asked if self.short_answers else False,
-                           face=face, **({} if self.tail_silence else {"tail_silence_s": 0.0}))
+                           face=face, eos_silence_s=FINISHED_SPEAKING[self.finished_speaking],
+                           **({} if self.tail_silence else {"tail_silence_s": 0.0}))
         return Follow(cfg, self.model, self.active, self.vad, self.people,
                       anchor=anchor, speaker=speaker, isolator=self.isolator() if isolation else None,
                       wake_word_end=find, late_start=late)

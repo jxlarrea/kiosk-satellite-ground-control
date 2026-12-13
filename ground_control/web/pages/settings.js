@@ -42,11 +42,11 @@ function row(title, desc, control, id) {
 
 const hint = (text) => h("div", { class: "hint" }, icon("info", 18), text);
 
-/** A Light or Accurate choice, the same for the speaker model and each vision
- * model. ``offered`` lists the keys this install can use. */
-function modelSeg(name, current, offered, onPick) {
+/** One choice out of a few, side by side. ``options``: [key, label] pairs.
+ * ``offered`` lists the keys this install can use. */
+function choiceSeg(name, options, current, offered, onPick) {
   const seg = h("div", { class: "seg", role: "radiogroup", "aria-label": name });
-  for (const [key, label] of [["light", "Light"], ["accurate", "Accurate"]]) {
+  for (const [key, label] of options) {
     const on = current === key;
     const b = h("button", { class: on ? "on" : "", role: "radio", "aria-checked": String(on), disabled: !offered.includes(key) }, label);
     b.addEventListener("click", async () => {
@@ -63,6 +63,10 @@ function modelSeg(name, current, offered, onPick) {
   }
   return seg;
 }
+
+/** A Light or Accurate choice, the same for the speaker model and each vision model. */
+const modelSeg = (name, current, offered, onPick) =>
+  choiceSeg(name, [["light", "Light"], ["accurate", "Accurate"]], current, offered, onPick);
 
 // The line under a Runs on row. ``what``: "Isolation runs" or "Each model runs".
 const runsOnText = (s, what) => (s.vulkan ? `${what} on the GPU when that is faster than this machine's CPU.`
@@ -147,6 +151,21 @@ export async function render({ area } = {}) {
       : s.aligner_missing ? "The Wake Word Aligner needs espeak-ng, which is not installed. The Docker images and the Home Assistant app have it."
       : "It works with any wake word and any wake word engine. It doesn't delay the command.";
 
+    const pauses = s.finished_speaking_choices;
+    // Shown under the row only while Relaxed is chosen.
+    const relaxedNote = hint("Every reply comes about half a second later with Relaxed. With a TV on, a command can also end a few seconds late and include some of the TV's speech. Isolation removes most of that speech.");
+    const finishedSeg = (current) => {
+      relaxedNote.style.display = current === "relaxed" ? "" : "none";
+      const seg = choiceSeg("Finished speaking detection", [["default", "Default"], ["relaxed", "Relaxed"]],
+        current, Object.keys(pauses), async (key) => {
+          await api("api/settings", { method: "PATCH", json: { finished_speaking: key } });
+          toast("Saved");
+          seg.replaceWith(finishedSeg(key));
+        });
+      return seg;
+    };
+    const finished = finishedSeg(s.finished_speaking);
+
     return [
       section("Recognition", "Settings for matching voices to the voiceprints of the people enrolled."),
       h("div", { class: "card" },
@@ -161,6 +180,8 @@ export async function render({ area } = {}) {
       h("div", { class: "card" },
         row("Other voice threshold", `Two checks in a row under this score mean someone else is talking. ${s.default_other_threshold} by default.`,
           number("oth", s.other_threshold, "other_threshold"), "oth"),
+        row("Finished speaking detection", `How long a pause ends a command: ${pauses.default} seconds with Default or ${pauses.relaxed} seconds with Relaxed.`, finished),
+        relaxedNote,
         row("Silence after the last word", `Sends ${s.tail_silence_s} seconds of silence after each command. Some speech to text, such as Google Cloud's, needs it to return the last word whole. It is plain silence and never the room after the word.`,
           toggle(s.tail_silence, "Silence after the last word", (v) => save({ tail_silence: v }))),
         hint("Turn Trimming on or off for each kiosk in Kiosk Satellite under Ground Control > Voice Match.")),

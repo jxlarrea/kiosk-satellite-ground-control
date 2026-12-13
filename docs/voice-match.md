@@ -87,7 +87,7 @@ With Trimming on, the kiosk sends everything its microphone picks up. Ground Con
 
 - **Other voices are cut out.** For example, if someone speaks between "turn on the" and "kitchen lights", Trimming can remove that interruption. Some background speech can still get through, especially when voices overlap.
 - **Long pauses are shortened.**
-- **The command ends when the user stops talking.** This happens whatever the TV is doing and without waiting for Home Assistant's own silence detection to detect quiet.
+- **The command ends when the user stops talking.** This happens whatever the TV is doing and without waiting for Home Assistant's own silence detection to detect quiet. The command ends after 0.7 seconds of the user's silence. When a pause to think in the middle of a sentence cuts commands short, set **Finished speaking detection** under **Settings > Voice Match** to Relaxed. The command then ends after 1.25 seconds and every reply comes about half a second later. With a TV on, a command can also end a few seconds late and include some of the TV's speech. Isolation removes most of that speech. Kiosk Satellite's own **Finished speaking detection** setting is Home Assistant's and has no effect on a command that Ground Control ends.
 - **The user's words on both sides of another voice are kept.** Another voice that cuts in doesn't end the command.
 - **Silence follows the last word.** The command's audio ends where the user's voice ends. Some speech to text, Google Cloud's among them, needs a little audio after the last word and otherwise returns it cut short or not at all. 0.3 seconds of silence is sent after each command. It is plain silence and never the room after the word, where a TV could be talking. Turn it off with **Silence after the last word** under **Settings > Voice Match**.
 
@@ -201,6 +201,7 @@ On an Intel N100, you can speed up Accurate checks with the [CPU](installation.m
 | Take short answers | on | Accepts a short reply like "yes" or "no" to a question from the assistant when the voice vaguely sounds like one of the people the kiosk accepts. A reply this short isn't enough to recognize who is speaking, so with this off it is ignored. Only applies to kiosks that answer chosen people. See [Short Answers](#short-answers). |
 | **Trimming** | | |
 | Other voice threshold | 0.29 Accurate, 0.26 Light | Two checks in a row under this score mean someone else is talking. |
+| Finished speaking detection | Default | How long a pause ends a command: 0.7 seconds of silence with Default or 1.25 seconds with Relaxed. With Relaxed every reply comes about half a second later. With a TV on, a command can also end a few seconds late and include some of the TV's speech. It also applies to kiosks with Voice Match on and Trimming off, where Kiosk Satellite's own **Finished speaking detection** has to be Relaxed too. |
 | Silence after the last word | on | Sends 0.3 seconds of silence after each command. Some speech to text, such as Google Cloud's, needs it to return the last word whole. |
 | **Wake Word Aligner** | | |
 | Use Wake Word Aligner | on | Leaves the end of the wake word out of the command on kiosks with Trimming and **Talk right after the wake word** on in Kiosk Satellite. See [Wake Word Aligner](#wake-word-aligner). |

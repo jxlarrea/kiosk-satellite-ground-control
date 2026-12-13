@@ -88,7 +88,7 @@ main > .ptitle + .sec, .phead + .sec, main > .chips + .sec { margin-top: 8px; }
 /* Cards and rows */
 .card { background: var(--surface); border-radius: 24px; overflow: hidden; padding: 8px 0; }
 .row { display: flex; align-items: center; gap: 12px; padding: 13px 20px; position: relative; min-height: 56px; text-decoration: none; color: inherit; flex-wrap: wrap; }
-.row + .row::before { content: ""; position: absolute; top: 0; left: 20px; right: 20px; height: 1px; background: var(--border); }
+.row + .row::before, .hint + .row::before { content: ""; position: absolute; top: 0; left: 20px; right: 20px; height: 1px; background: var(--border); }
 a.row:hover, button.row:hover { background: var(--s2); }
 button.row { width: 100%; border: 0; background: transparent; font: inherit; text-align: left; cursor: pointer; }
 .row.add .rt, .row.add .ico { color: var(--primary); }
