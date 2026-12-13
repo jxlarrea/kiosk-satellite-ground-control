@@ -2,10 +2,10 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
-## Unreleased
+## v2026.12.10 - 2026-12-13
 
 ### Fixes
-- **Fewer words left out of a command with Trimming (#39).** With Trimming on, a single voice check under the **Other voice threshold** could leave out a short word in the middle of a sentence or the end of the last word, especially with the Light model where checks run every half second. A single low check inside a confirmed turn now stays in the command when a passing check follows it or when it continues the user's speech at the end of a turn. Two low checks in a row or a low check after a pause are still left out as another voice.
+- **Fewer words left out of a command with Trimming (#39).** With Trimming on, a single voice check under the **Other voice threshold** could leave out a short word in the middle of a sentence or the end of the last word, especially with the Light model where checks run every half second. A single low check inside a confirmed turn now stays in the command when a passing check follows it or when it continues the user's speech at the end of a turn. Two low checks in a row or a low check after a pause with no passing check after it are still left out as another voice.
 
 ## v2026.12.9 - 2026-12-13
 
