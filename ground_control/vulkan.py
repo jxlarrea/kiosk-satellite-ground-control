@@ -174,66 +174,141 @@ def split(path: Path) -> Parts:
     def attrs(n: Any) -> dict[str, Any]:
         return {a.name: helper.get_attribute_value(a) for a in n.attribute}
 
-    epsilons = set()
-    sep = "/separator/separation"
-    blocks = []
-    for k in BLOCKS:
-        layers = {}
-        for mode, part in (("t", "band_rnn"), ("b", "band_comm")):
-            base = f"{sep}.{k}/{part}"
-            epsilons.add(attrs(node(f"{base}/norm/InstanceNormalization", "InstanceNormalization"))["epsilon"])
-            lstm = node(f"{base}/rnn/LSTM", "LSTM")
-            a = attrs(lstm)
-            need(a.get("direction") == b"bidirectional" and a.get("hidden_size") == H and len(lstm.input) == 7
-                 and not lstm.input[4], f"{lstm.name} is not a two-way LSTM of {H}")
-            for state in lstm.input[5:7]:
-                made = next((n for n in graph.node if state in n.output), None)
-                need(made is not None and made.op_type == "ConstantOfShape"
-                     and not ("value" in attrs(made) and numpy_helper.to_array(attrs(made)["value"]).any()),
-                     f"{lstm.name} doesn't start from zeros")
-            g = attrs(node(f"{base}/proj/Gemm", "Gemm"))
-            need(g.get("transB") == 1 and g.get("alpha", 1.0) == 1.0 and g.get("beta", 1.0) == 1.0, f"{base}/proj/Gemm")
-            layers[mode] = Layer(
-                weight(f"{base}/norm/Mul", "Mul", N, 1).reshape(N), weight(f"{base}/norm/Add", "Add", N, 1).reshape(N),
-                weight(lstm.name, "LSTM", 2, 4 * H, N, at=1), weight(lstm.name, "LSTM", 2, 4 * H, H, at=2),
-                weight(lstm.name, "LSTM", 2, 8 * H, at=3),
-                weight(f"{base}/proj/Gemm", "Gemm", N, 2 * H, at=1), weight(f"{base}/proj/Gemm", "Gemm", N, at=2))
-        blocks.append(layers)
-    scales = []
-    for k in range(BLOCKS[0] + 1, BLOCKS[-1], 2):
-        w = node(f"{sep}.{k}/fc/linear/MatMul", "MatMul")
-        a = numpy_helper.to_array(weights[next(i for i in w.input if i in weights)]).astype(np.float32)
-        need(a.ndim == 2 and a.shape[1] == N, f"the scale of layer {k} is {a.shape}")
-        scales.append((a, weight(f"{sep}.{k}/fc/linear/Add", "Add", N)))
-    masks: dict[str, list[np.ndarray]] = defaultdict(list)
-    mask_names, mask_rows = [], []
-    for k in range(BANDS):
-        base = f"/mask.{k}/mask.{k}"
-        epsilons.add(attrs(node(f"{base}.0/InstanceNormalization", "InstanceNormalization"))["epsilon"])
-        masks["gamma"].append(weight(f"{base}.0/Mul", "Mul", N, 1).reshape(N))
-        masks["beta"].append(weight(f"{base}.0/Add", "Add", N, 1).reshape(N))
-        masks["w1"].append(weight(f"{base}.1/Conv_as_MatMul", "MatMul", D, N))
-        masks["b1"].append(weight(f"{base}.1/Conv_bias", "Add", D, 1).reshape(D))
-        masks["w2"].append(weight(f"{base}.3/Conv_as_MatMul", "MatMul", D, D))
-        masks["b2"].append(weight(f"{base}.3/Conv_bias", "Add", D, 1).reshape(D))
-        last = node(f"{base}.5/Conv_as_MatMul", "MatMul")
-        w3 = numpy_helper.to_array(weights[next(i for i in last.input if i in weights)]).astype(np.float32)
-        need(w3.ndim == 2 and w3.shape[1] == D and len(w3) % 4 == 0, f"the last mask layer of band {k} is {w3.shape}")
-        masks["w3"].append(w3)
-        masks["b3"].append(weight(f"{base}.5/Conv_bias", "Add", len(w3), 1).reshape(len(w3)))
-        mask_names.append(node(f"{base}.5/Conv_bias", "Add").output[0])
-        mask_rows.append(len(w3))
-    need(len(epsilons) == 1, "the normalizations differ")
-    features = node(f"{sep}.{BLOCKS[0]}/Reshape", "Reshape").input[0]
-    voiceprint = node(f"{sep}.{BLOCKS[0] + 1}/Expand", "Expand").input[0]
-
-    # The tail is everything that depends on a mask network's output. What it
-    # takes from elsewhere, apart from constants, the head has to hand over.
     made_by = {o: n for n in graph.node for o in n.output}
     takers: dict[str, list[Any]] = defaultdict(list)
     for n in graph.node:
         for i in n.input:
             takers[i].append(n)
+
+    def follow(tensor: str, *ops: str) -> str:
+        cur = tensor
+        for op in ops:
+            nxt = [n for n in takers.get(cur, ()) if n.op_type == op]
+            need(len(nxt) == 1, f"expected one {op} after {cur}")
+            cur = nxt[0].output[0]
+        return cur
+
+    epsilons = set()
+    blocks = []
+    scales = []
+    masks: dict[str, list[np.ndarray]] = defaultdict(list)
+    mask_names, mask_rows = [], []
+
+    if "/blocks.0/band_rnn/rnn/LSTM" in nodes:
+        def arr(t_name: str, *shape: int) -> np.ndarray:
+            need(t_name in weights, f"missing weight {t_name}")
+            a = numpy_helper.to_array(weights[t_name]).astype(np.float32)
+            if shape:
+                need(a.shape == shape, f"the weight {t_name} is {a.shape}, not {shape}")
+            return a
+
+        for b_idx in range(len(BLOCKS)):
+            layers = {}
+            for mode, part in (("t", "band_rnn"), ("b", "band_comm")):
+                base = f"/blocks.{b_idx}/{part}"
+                pbase = f"blocks.{b_idx}.{part}"
+                norm_add = node(f"{base}/norm/Add", "Add")
+                epsilons.add(float(arr(norm_add.input[1]).item()))
+                lstm = node(f"{base}/rnn/LSTM", "LSTM")
+                a = attrs(lstm)
+                need(a.get("direction") == b"bidirectional" and a.get("hidden_size") == H and len(lstm.input) == 7
+                     and not lstm.input[4], f"{lstm.name} is not a two-way LSTM of {H}")
+                for state in lstm.input[5:7]:
+                    made = made_by.get(state)
+                    need(made is not None and made.op_type == "ConstantOfShape"
+                         and not ("value" in attrs(made) and numpy_helper.to_array(attrs(made)["value"]).any()),
+                         f"{lstm.name} doesn't start from zeros")
+                pm = node(f"{base}/proj/MatMul", "MatMul")
+                pw = np.ascontiguousarray(arr(pm.input[1], 2 * H, N).T)
+                pb = arr(f"{pbase}.proj.bias", N)
+                layers[mode] = Layer(
+                    arr(f"{pbase}.norm.weight").reshape(N),
+                    arr(f"{pbase}.norm.bias").reshape(N),
+                    weight(lstm.name, "LSTM", 2, 4 * H, N, at=1),
+                    weight(lstm.name, "LSTM", 2, 4 * H, H, at=2),
+                    weight(lstm.name, "LSTM", 2, 8 * H, at=3),
+                    pw, pb,
+                )
+            blocks.append(layers)
+            if b_idx > 0:
+                fw = np.ascontiguousarray(arr(f"blocks.{b_idx}.fuse.fc.weight").T)
+                need(fw.ndim == 2 and fw.shape[1] == N, f"the scale of block {b_idx} is {fw.shape}")
+                scales.append((fw, arr(f"blocks.{b_idx}.fuse.fc.bias", N)))
+
+        for k in range(BANDS):
+            mbase = f"masks.{k}"
+            m_add = node(f"/{mbase}/{mbase}.0/Add", "Add")
+            epsilons.add(float(arr(m_add.input[1]).item()))
+            masks["gamma"].append(arr(f"{mbase}.0.weight", N))
+            masks["beta"].append(arr(f"{mbase}.0.bias", N))
+            masks["w1"].append(arr(f"{mbase}.1.weight", D, N))
+            masks["b1"].append(arr(f"{mbase}.1.bias", D))
+            masks["w2"].append(arr(f"{mbase}.3.weight", D, D))
+            masks["b2"].append(arr(f"{mbase}.3.bias", D))
+            w3 = arr(f"{mbase}.5.weight")
+            need(w3.ndim == 2 and w3.shape[1] == D and len(w3) % 4 == 0, f"the last mask layer of band {k} is {w3.shape}")
+            masks["w3"].append(w3)
+            masks["b3"].append(arr(f"{mbase}.5.bias", len(w3)))
+            gemm_out = node(f"/{mbase}/{mbase}.5/Gemm", "Gemm").output[0]
+            if any(n.op_type == "Cast" for n in takers.get(gemm_out, ())):
+                mask_names.append(follow(gemm_out, "Cast", "Transpose", "Unsqueeze"))
+            else:
+                mask_names.append(follow(gemm_out, "Transpose", "Unsqueeze"))
+            mask_rows.append(len(w3))
+        need(len(epsilons) == 1, "the normalizations differ")
+        features = follow(node("/fuse0/Mul", "Mul").output[0], "Transpose", "Reshape")
+        voiceprint = node("/fuse0/fc/Gemm", "Gemm").input[0]
+    else:
+        sep = "/separator/separation"
+        for k in BLOCKS:
+            layers = {}
+            for mode, part in (("t", "band_rnn"), ("b", "band_comm")):
+                base = f"{sep}.{k}/{part}"
+                epsilons.add(attrs(node(f"{base}/norm/InstanceNormalization", "InstanceNormalization"))["epsilon"])
+                lstm = node(f"{base}/rnn/LSTM", "LSTM")
+                a = attrs(lstm)
+                need(a.get("direction") == b"bidirectional" and a.get("hidden_size") == H and len(lstm.input) == 7
+                     and not lstm.input[4], f"{lstm.name} is not a two-way LSTM of {H}")
+                for state in lstm.input[5:7]:
+                    made = next((n for n in graph.node if state in n.output), None)
+                    need(made is not None and made.op_type == "ConstantOfShape"
+                         and not ("value" in attrs(made) and numpy_helper.to_array(attrs(made)["value"]).any()),
+                         f"{lstm.name} doesn't start from zeros")
+                g = attrs(node(f"{base}/proj/Gemm", "Gemm"))
+                need(g.get("transB") == 1 and g.get("alpha", 1.0) == 1.0 and g.get("beta", 1.0) == 1.0, f"{base}/proj/Gemm")
+                layers[mode] = Layer(
+                    weight(f"{base}/norm/Mul", "Mul", N, 1).reshape(N), weight(f"{base}/norm/Add", "Add", N, 1).reshape(N),
+                    weight(lstm.name, "LSTM", 2, 4 * H, N, at=1), weight(lstm.name, "LSTM", 2, 4 * H, H, at=2),
+                    weight(lstm.name, "LSTM", 2, 8 * H, at=3),
+                    weight(f"{base}/proj/Gemm", "Gemm", N, 2 * H, at=1), weight(f"{base}/proj/Gemm", "Gemm", N, at=2))
+            blocks.append(layers)
+        for k in range(BLOCKS[0] + 1, BLOCKS[-1], 2):
+            w = node(f"{sep}.{k}/fc/linear/MatMul", "MatMul")
+            a = numpy_helper.to_array(weights[next(i for i in w.input if i in weights)]).astype(np.float32)
+            need(a.ndim == 2 and a.shape[1] == N, f"the scale of layer {k} is {a.shape}")
+            scales.append((a, weight(f"{sep}.{k}/fc/linear/Add", "Add", N)))
+        for k in range(BANDS):
+            base = f"/mask.{k}/mask.{k}"
+            epsilons.add(attrs(node(f"{base}.0/InstanceNormalization", "InstanceNormalization"))["epsilon"])
+            masks["gamma"].append(weight(f"{base}.0/Mul", "Mul", N, 1).reshape(N))
+            masks["beta"].append(weight(f"{base}.0/Add", "Add", N, 1).reshape(N))
+            masks["w1"].append(weight(f"{base}.1/Conv_as_MatMul", "MatMul", D, N))
+            masks["b1"].append(weight(f"{base}.1/Conv_bias", "Add", D, 1).reshape(D))
+            masks["w2"].append(weight(f"{base}.3/Conv_as_MatMul", "MatMul", D, D))
+            masks["b2"].append(weight(f"{base}.3/Conv_bias", "Add", D, 1).reshape(D))
+            last = node(f"{base}.5/Conv_as_MatMul", "MatMul")
+            w3 = numpy_helper.to_array(weights[next(i for i in last.input if i in weights)]).astype(np.float32)
+            need(w3.ndim == 2 and w3.shape[1] == D and len(w3) % 4 == 0, f"the last mask layer of band {k} is {w3.shape}")
+            masks["w3"].append(w3)
+            masks["b3"].append(weight(f"{base}.5/Conv_bias", "Add", len(w3), 1).reshape(len(w3)))
+            mask_names.append(node(f"{base}.5/Conv_bias", "Add").output[0])
+            mask_rows.append(len(w3))
+        need(len(epsilons) == 1, "the normalizations differ")
+        features = node(f"{sep}.{BLOCKS[0]}/Reshape", "Reshape").input[0]
+        voiceprint = node(f"{sep}.{BLOCKS[0] + 1}/Expand", "Expand").input[0]
+
+    # The tail is everything that depends on a mask network's output. What it
+    # takes from elsewhere, apart from constants, the head has to hand over.
     tail, todo = {}, list(mask_names)
     while todo:
         for n in takers.get(todo.pop(), ()):

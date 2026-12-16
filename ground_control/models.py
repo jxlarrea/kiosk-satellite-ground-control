@@ -58,9 +58,9 @@ CPU_SHA256 = {
 }
 
 ISOLATOR_FILE = "voice_isolator.onnx"
-ISOLATOR_SHA256 = "4207ccf0cb2a7e01417ca867cfdefb6ef3bd7d1e21a89aec03ef5a7f27c9a74f"
+ISOLATOR_SHA256 = "cdca4df9b9da3169af73dec0b157792b2633e3bd28ea98a5844a423e1918faf7"
 ISOLATOR_CPU_FILE = "voice_isolator_cpu.onnx"
-ISOLATOR_CPU_SHA256 = "f3f889d64be054b0d3aa90fab71685a76507c36f32d4af3e7e45d982daa54f71"
+ISOLATOR_CPU_SHA256 = "a7393220670e9c8ca92221cd8c1ca33acae32f5b6005516f4834581fb450ac7d"
 """The same model with its LSTMs in 8 bits: twice as fast on a CPU, 0.14 dB
 behind. On a GPU the full one runs, its quantized LSTMs wouldn't."""
 ISOLATOR_MODEL = "accurate"
