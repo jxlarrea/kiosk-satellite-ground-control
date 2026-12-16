@@ -2,7 +2,7 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
-## Unreleased
+## v2026.12.12 - 2026-12-16
 
 ### Improvements
 - **Faster Voice Isolator on GPU and CPU.** Rewriting the Voice Isolator ONNX graph in sequence-first layout without redundant per-frame speaker expansions and tensor transposes speeds up CPU isolation by about 23 to 26%. Running the separator core in FP16 while keeping the spectrogram and normalizations in FP32 speeds up CUDA isolation by about 15% on a GB10 and shrinks the CUDA and Vulkan images by 41 MB (`84.8 MB` to `43.8 MB`) with the same separation results.
