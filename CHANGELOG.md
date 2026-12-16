@@ -2,7 +2,7 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
-## Unreleased
+## v2026.12.11 - 2026-12-16
 
 ### Improvements
 - **Updated Voice Isolator model (v1.4).** Overlapping TV and background speech under the user's words come down by another 2.8 to 3.6 dB on real kiosk commands, including ~1-second phrases such as "Okay, thank you". Fewer user turns are mistaken for silence across rooms and microphones (11 of 257 held-out turns vs 19 before) and across kiosks running Kiosk Satellite's 200K or 49k GTCRN echo cancellation or hardware noise suppression. Existing voiceprints still work.
