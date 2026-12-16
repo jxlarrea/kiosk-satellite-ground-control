@@ -666,3 +666,122 @@ async def test_a_follow_ups_signals_move_with_its_audio(client, speakers, voice)
     assert [s["t"] for s in record["signals"]] == [0.8, round(0.8 + offset, 3)]
     # The conversation ended as its last turn did, and the kiosk is as it said first.
     assert record["ended_by"] == "silence" and record["kiosk"] == {"volume": 70}
+
+
+async def test_continuing_followup_receives_wake_primer_and_prior_audio(client, speakers, voice, monkeypatch):
+    import base64
+
+    from .test_isolator import Heard
+
+    vm = client.app[VM]
+    ana = vm.people.add("Ana")
+    vm.people.enroll(ana.id, voice[speakers[0]]["enroll"], vm.enroll_models())
+    iso = Heard()
+    monkeypatch.setattr(vm, "isolator", lambda: iso)
+    vm.sessions.keep_audio = False
+
+    user = voice[speakers[0]]["test"]
+    anchor = voice[speakers[0]]["enroll"][:2 * SR]
+    ticket = approve(client)
+
+    try:
+        ws1 = await client.ws_connect("/api/session")
+        await ws1.send_json({
+            "type": "start", "token": "good", "ticket": ticket, "device_id": "k1", "mode": "follow",
+            "anchor": base64.b64encode(float_to_pcm16(anchor)).decode(),
+        })
+        sid = (await next_of(ws1, "ready"))["session"]
+        for c in chunks(np.concatenate([user[:2 * SR], np.zeros(SR, dtype=np.float32)])):
+            await ws1.send_bytes(float_to_pcm16(c))
+        await ws1.send_json({"type": "end"})
+        while True:
+            msg = await asyncio.wait_for(ws1.receive(), 10)
+            if msg.type == WSMsgType.TEXT and msg.json()["type"] == "stats":
+                break
+        await asyncio.sleep(0.2)
+
+        # A continuing Assist turn arrives on a new socket with speaker set and no anchor.
+        ws2 = await client.ws_connect("/api/session")
+        await ws2.send_json({
+            "type": "start", "token": "good", "ticket": ticket, "device_id": "k1", "mode": "follow",
+            "continues": sid, "speaker": ana.id, "interaction": "follow_up",
+        })
+        assert (await next_of(ws2, "ready"))["session"] == sid
+        short_reply = np.concatenate([np.zeros(int(0.2 * SR), dtype=np.float32), user[3 * SR:int(4.0 * SR)],
+                                      np.zeros(SR, dtype=np.float32)])
+        for c in chunks(short_reply):
+            await ws2.send_bytes(float_to_pcm16(c))
+        await ws2.send_json({"type": "end"})
+        while True:
+            msg = await asyncio.wait_for(ws2.receive(), 10)
+            if msg.type == WSMsgType.TEXT and msg.json()["type"] == "stats":
+                break
+        await asyncio.sleep(0.2)
+    finally:
+        vm.sessions.keep_audio = True
+
+    assert vm.sessions.audio_path(sid, "wake") is None
+    assert len(iso.audio) == 2
+    # The second turn's isolator input starts with the first turn's 2 s wake primer and 0.5 s gap.
+    assert np.allclose(iso.audio[1][:2 * SR], anchor, atol=1e-4)
+    assert not iso.audio[1][2 * SR:int(2.5 * SR)].any()
+
+
+async def test_continuing_followup_with_resent_anchor_judges_and_drops_tv_turn(client, speakers, voice, monkeypatch):
+    """When a kiosk re-sends the initial anchor on an Assist follow-up socket,
+    Ground Control keeps the conversation speaker state, judges the follow-up
+    against the session's voices and drops a pure-TV turn."""
+    import base64
+
+    from .test_isolator import Swaps
+
+    vm = client.app[VM]
+    ana = vm.people.add("Ana")
+    vm.people.enroll(ana.id, voice[speakers[0]]["enroll"], vm.enroll_models())
+    user, tv = voice[speakers[0]]["test"], voice[speakers[2]]["test"]
+    anchor_b64 = base64.b64encode(float_to_pcm16(voice[speakers[0]]["enroll"][:int(1.6 * SR)])).decode()
+    ticket = approve(client)
+
+    # First turn establishes both the user's voice and the competing TV voice.
+    monkeypatch.setattr(vm, "isolator", lambda: Swaps(user[:3 * SR]))
+    ws1 = await client.ws_connect("/api/session")
+    await ws1.send_json({
+        "type": "start", "token": "good", "ticket": ticket, "device_id": "k1", "mode": "follow",
+        "anchor": anchor_b64,
+    })
+    sid = (await next_of(ws1, "ready"))["session"]
+    mix1 = np.concatenate([user[:2 * SR], tv[:2 * SR], np.zeros(SR, dtype=np.float32)])
+    for c in chunks(mix1):
+        await ws1.send_bytes(float_to_pcm16(c))
+    await ws1.send_json({"type": "end"})
+    while True:
+        msg = await asyncio.wait_for(ws1.receive(), 10)
+        if msg.type == WSMsgType.TEXT and msg.json()["type"] == "stats":
+            assert msg.json()["turns"] == 1
+            break
+    await asyncio.sleep(0.2)
+
+    # Continuing socket re-sends anchor while a weak turn whose isolated output is the TV gets judged and left out.
+    monkeypatch.setattr(vm, "isolator", lambda: Swaps(tv[:3 * SR]))
+    ws2 = await client.ws_connect("/api/session")
+    await ws2.send_json({
+        "type": "start", "token": "good", "ticket": ticket, "device_id": "k1", "mode": "follow",
+        "continues": sid, "speaker": ana.id, "anchor": anchor_b64, "interaction": "follow_up",
+    })
+    assert (await next_of(ws2, "ready"))["session"] == sid
+    weak_blend = (0.55 * user[2 * SR:int(3.5 * SR)] + 0.45 * tv[2 * SR:int(3.5 * SR)]).astype(np.float32)
+    for c in chunks(np.concatenate([weak_blend, np.zeros(SR, dtype=np.float32)])):
+        await ws2.send_bytes(float_to_pcm16(c))
+    await ws2.send_json({"type": "end"})
+    speaker_ev = None
+    stats2 = None
+    while stats2 is None:
+        msg = await asyncio.wait_for(ws2.receive(), 10)
+        if msg.type == WSMsgType.TEXT:
+            d = msg.json()
+            if d["type"] == "speaker":
+                speaker_ev = d
+            elif d["type"] == "stats":
+                stats2 = d
+    assert speaker_ev is not None and speaker_ev["by"] == "conversation"
+    assert stats2["turns"] == 0 and stats2.get("left_out") == 1

@@ -521,7 +521,9 @@ class GroundControl:
     def new_follow(self, policy: str = "anyone", anchor=None, people: tuple[str, ...] = (),
                    speaker: str | None = None, isolation: bool = True,
                    wake: dict[str, object] | None = None, asked: bool | None = None,
-                   face: Callable[[], str | None] | None = None, align: bool = True) -> "Follow":
+                   face: Callable[[], str | None] | None = None, align: bool = True,
+                   wake_primer=None, prior_audio=None,
+                   prior_user_emb=None, prior_other_embs=None) -> "Follow":
         """``isolation``: the kiosk's own switch. Isolation runs when that and
         the service's setting are both on.
 
@@ -561,7 +563,9 @@ class GroundControl:
                            **({} if self.tail_silence else {"tail_silence_s": 0.0}))
         return Follow(cfg, self.model, self.active, self.vad, self.people,
                       anchor=anchor, speaker=speaker, isolator=self.isolator() if isolation else None,
-                      wake_word_end=find, late_start=late)
+                      wake_word_end=find, late_start=late,
+                      wake_primer=wake_primer, prior_audio=prior_audio,
+                      prior_user_emb=prior_user_emb, prior_other_embs=prior_other_embs)
 
     async def run(self, fn, *args):
         return await asyncio.get_running_loop().run_in_executor(self.pool, fn, *args)

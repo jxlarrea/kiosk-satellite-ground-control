@@ -147,6 +147,8 @@ class SessionStore:
         self.keep_audio = keep_audio
         self.keep_frames = keep_frames
         self._lock = threading.RLock()
+        self._continuations: dict[str, tuple[float, np.ndarray | None, np.ndarray | None,
+                                             np.ndarray | None, list[np.ndarray]]] = {}
         self._db = sqlite3.connect(data_dir / "sessions.db", check_same_thread=False, isolation_level=None)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
@@ -171,7 +173,8 @@ class SessionStore:
                  json.dumps(listing(record)), json.dumps(record)))
 
     def save(self, record: dict[str, Any], raw: np.ndarray | None = None, clean: np.ndarray | SentAudio | None = None,
-             wake: np.ndarray | None = None, frames: list[tuple[int, bytes]] | None = None) -> str:
+             wake: np.ndarray | None = None, frames: list[tuple[int, bytes]] | None = None,
+             voice_state: tuple[np.ndarray | None, list[np.ndarray]] | None = None) -> str:
         sid = record.setdefault("id", new_id())
         if record.get("kind") == "vision":
             kept = []
@@ -191,6 +194,15 @@ class SessionStore:
             if self.keep_audio and wake is not None and len(wake):
                 write_wav(self.dir / f"{sid}.wake.wav", wake)
                 record["wake_s"] = round(len(wake) / 16000, 2)
+            if record.get("mode") == "follow":
+                u_emb, others = voice_state if voice_state is not None else (None, [])
+                self._remember_continuation(
+                    sid,
+                    wake[:48000].copy() if wake is not None and len(wake) else None,
+                    raw[-32000:].copy() if raw is not None and len(raw) else None,
+                    u_emb.copy() if u_emb is not None else None,
+                    [e.copy() for e in others],
+                )
         self._write(record)
         self.prune()
         return sid
@@ -207,6 +219,41 @@ class SessionStore:
         record.setdefault("sent_padding", []).extend([offset + a, n] for a, n in sent.padding)
         write_pcm16(self.dir / f"{sid}.clean.wav", prior + sent.pcm)
 
+    def _remember_continuation(self, sid: str, wake: np.ndarray | None, tail: np.ndarray | None,
+                               user_emb: np.ndarray | None = None,
+                               other_embs: list[np.ndarray] | None = None) -> None:
+        now = time.time()
+        with self._lock:
+            stale = [k for k, entry in self._continuations.items() if now - entry[0] >= CONTINUE_WITHIN_S]
+            for k in stale:
+                self._continuations.pop(k, None)
+            while len(self._continuations) >= 32:
+                oldest = min(self._continuations, key=lambda k: self._continuations[k][0])
+                self._continuations.pop(oldest, None)
+            self._continuations[sid] = (now, wake, tail, user_emb, list(other_embs or []))
+
+    def continuation_state(self, sid: str) -> tuple[np.ndarray | None, np.ndarray | None,
+                                                    np.ndarray | None, list[np.ndarray]]:
+        """Wake clip, recent microphone tail and voice embeddings for a continuing conversation."""
+        with self._lock:
+            cached = self._continuations.get(sid)
+            if cached is not None and time.time() - cached[0] < CONTINUE_WITHIN_S:
+                _, wake, tail, u_emb, others = cached
+                return (wake.copy() if wake is not None else None,
+                        tail.copy() if tail is not None else None,
+                        u_emb.copy() if u_emb is not None else None,
+                        [e.copy() for e in others])
+            wake_path = self.audio_path(sid, "wake")
+            raw_path = self.audio_path(sid, "raw")
+        wake = read_wav(wake_path)[:48000] if wake_path else None
+        tail = read_wav(raw_path)[-32000:] if raw_path else None
+        return wake, tail, None, []
+
+    def continuation_audio(self, sid: str) -> tuple[np.ndarray | None, np.ndarray | None]:
+        """Wake clip and recent microphone tail for a continuing conversation."""
+        wake, tail, _, _ = self.continuation_state(sid)
+        return wake, tail
+
     def continuing(self, sid: str | None, device_id: str | None) -> bool:
         """Whether a follow-up from ``device_id`` can join session ``sid``."""
         prev = self.get(sid) if isinstance(sid, str) else None
@@ -214,11 +261,12 @@ class SessionStore:
                     and time.time() - (prev.get("started") or 0) < CONTINUE_WITHIN_S)
 
     def append(self, sid: str, record: dict[str, Any], raw: np.ndarray | None = None,
-               clean: np.ndarray | SentAudio | None = None) -> str:
+               clean: np.ndarray | SentAudio | None = None,
+               voice_state: tuple[np.ndarray | None, list[np.ndarray]] | None = None) -> str:
         """A follow-up turn, after the turns already saved under ``sid``: its
         audio after theirs, its times moved to match and the stats added up."""
         if self.get(sid) is None:
-            return self.save({**record, "id": sid}, raw, clean)
+            return self.save({**record, "id": sid}, raw, clean, voice_state=voice_state)
         with self._lock:
             prev = self.get(sid) or {}
             raw_prev = self.audio_path(sid, "raw")
@@ -270,6 +318,21 @@ class SessionStore:
                 elif clean is not None:
                     parts = [read_wav(clean_prev), gap] if clean_prev else []
                     write_wav(self.dir / f"{sid}.clean.wav", np.concatenate([*parts, clean]))
+            if prev.get("mode") == "follow":
+                old_entry = self._continuations.get(sid)
+                old_wake = old_entry[1] if old_entry is not None else None
+                new_tail = raw[-32000:].copy() if raw is not None and len(raw) else (
+                    old_entry[2] if old_entry is not None else None
+                )
+                old_u = old_entry[3] if old_entry is not None else None
+                old_o = old_entry[4] if old_entry is not None else []
+                if voice_state is not None:
+                    u_emb, others = voice_state
+                    new_u = u_emb.copy() if u_emb is not None else old_u
+                    new_o = [e.copy() for e in others] if others else old_o
+                else:
+                    new_u, new_o = old_u, old_o
+                self._remember_continuation(sid, old_wake, new_tail, new_u, new_o)
             self._write(prev)
             return sid
 

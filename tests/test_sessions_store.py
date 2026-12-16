@@ -180,3 +180,36 @@ def test_sent_stream_preserves_pcm_and_padding_across_follow_ups(tmp_path):
     assert record["sent_padding"] == [[0, 320], [323, 4800], [5123, 320]]
     samples = without_padding(read_wav(path), record)
     assert np.array_equal(samples * 32768, np.frombuffer(speech + speech, dtype="<i2"))
+
+
+def test_continuation_audio_stays_in_memory_when_keep_audio_is_off(tmp_path):
+    store = SessionStore(tmp_path, keep_audio=False)
+    wake = np.linspace(-0.2, 0.2, 38400, dtype=np.float32)
+    raw1 = np.linspace(0.0, 0.5, 40000, dtype=np.float32)
+    sid = store.save({"mode": "follow", "device_id": "k1", "started": 1e12, "stats": {}}, raw=raw1, wake=wake)
+    assert store.audio_path(sid, "raw") is None and store.audio_path(sid, "wake") is None
+    got_wake, got_tail = store.continuation_audio(sid)
+    assert np.array_equal(got_wake, wake) and np.array_equal(got_tail, raw1[-32000:])
+
+    raw2 = np.linspace(-0.4, 0.1, 20000, dtype=np.float32)
+    store.append(sid, {"mode": "follow", "stats": {}}, raw=raw2)
+    got_wake2, got_tail2 = store.continuation_audio(sid)
+    assert np.array_equal(got_wake2, wake) and np.array_equal(got_tail2, raw2)
+
+
+def test_continuation_state_carries_voice_embeddings_across_follow_ups(tmp_path):
+    store = SessionStore(tmp_path, keep_audio=False)
+    wake = np.ones(16000, dtype=np.float32) * 0.1
+    raw = np.ones(16000, dtype=np.float32) * 0.2
+    u1 = np.ones(192, dtype=np.float32)
+    o1 = [np.full(192, -0.5, dtype=np.float32)]
+    sid = store.save({"mode": "follow", "device_id": "k1", "started": 1e12, "stats": {}},
+                     raw=raw, wake=wake, voice_state=(u1, o1))
+    _, _, got_u1, got_o1 = store.continuation_state(sid)
+    assert np.array_equal(got_u1, u1) and len(got_o1) == 1 and np.array_equal(got_o1[0], o1[0])
+
+    u2 = np.full(192, 0.5, dtype=np.float32)
+    o2 = [*o1, np.full(192, -0.25, dtype=np.float32)]
+    store.append(sid, {"mode": "follow", "stats": {}}, raw=raw, voice_state=(u2, o2))
+    _, _, got_u2, got_o2 = store.continuation_state(sid)
+    assert np.array_equal(got_u2, u2) and len(got_o2) == 2

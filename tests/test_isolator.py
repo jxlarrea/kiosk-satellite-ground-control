@@ -87,20 +87,21 @@ class Absent:
 
 def test_a_turn_isolation_returns_as_near_silence_goes_on_as_it_was(household, speakers, voice, vad, embedder):
     """The Voice Isolator now and then takes the user for absent in a short
-    command and returns it 40 dB quieter. Trimming already took those words
-    for the user's, so they reach the assistant as Trimming left them."""
+    command and returns it 40 dB quieter. Follow retries once with the wake
+    word primer and if the turn still comes back as near silence it reaches
+    the assistant as Trimming left it."""
     people, _, _ = household
     user, tv = held_out(speakers[0]), voice[speakers[2]]["test"]
     s = (Script().add("quiet", silence(0.3)).add("user", user[2 * SR:5 * SR]).add("tv", tv[:2 * SR])
          .add("user", user[6 * SR:8 * SR]).add("quiet", silence(1.5)))
-    f = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)], isolator=Absent({1}))
+    f = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)], isolator=Absent({1, 2}))
     events = []
     for c in chunks(s.audio):
         events += f.feed(c)
     events += f.finish()
     steps = [p for p in f.timeline if p["kind"] == "isolated"]
     assert len(steps) >= 2
-    # The first turn came back 46 dB quieter: not used, and the session says so.
+    # Both passes on the first turn came back 46 dB quieter: not used and recorded as skipped.
     assert steps[0]["skipped"] is True and steps[0]["kept_db"] == -46
     assert all("skipped" not in p for p in steps[1:])
     assert of(events, "stats")[0]["isolation_skipped"] == 1 and f.isolation_skipped == 1
@@ -110,9 +111,15 @@ def test_a_turn_isolation_returns_as_near_silence_goes_on_as_it_was(household, s
     turn1 = sum(b - a for a, b in f.released if b <= f.released[0][0] + first + 1)
     assert np.allclose(sent[:turn1], raw[:turn1])              # as Trimming left it
     assert np.allclose(sent[turn1:], raw[turn1:] * 0.5)        # the next turn: Isolation's output
+    # When the wake-primed retry recovers the voice, Isolation's output goes out instead of raw audio.
+    f_rec = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)], isolator=Absent({1}))
+    ev_rec = [e for c in chunks(s.audio) for e in f_rec.feed(c)] + f_rec.finish()
+    steps_rec = [p for p in f_rec.timeline if p["kind"] == "isolated"]
+    assert steps_rec[0].get("again") is True and "skipped" not in steps_rec[0] and f_rec.isolation_skipped == 0
+    assert "isolation_skipped" not in of(ev_rec, "stats")[0]
     # A turn that is only a little quieter is Isolation doing its work.
     f = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)],
-               isolator=Absent({1}, level=0.15))
+               isolator=Absent({1, 2}, level=0.15))
     events = [e for c in chunks(s.audio) for e in f.feed(c)] + f.finish()
     assert "isolation_skipped" not in of(events, "stats")[0]
     assert not [p for p in f.timeline if p["kind"] == "isolated" and p.get("skipped")]
@@ -847,3 +854,214 @@ def test_the_audio_in_front_of_a_turn_never_holds_the_assistants_answer(househol
     # The follow-up goes out either way. Only without the guard does the end of the answer come along.
     assert sent["guarded"][1] > 3.5 and sent["as before"][1] > 3.5
     assert sent["guarded"][0] < 0.1 < sent["as before"][0]
+
+
+def test_short_followup_is_primed_with_the_wake_word(household, speakers, voice, vad, embedder):
+    """A short follow-up turn carries the verified wake clip and a half-second
+    gap in front of what goes to Isolation, while a long follow-up or a wake
+    clip from another speaker goes unprimed."""
+    people, ana, _ = household
+    user, tv = held_out(speakers[0]), voice[speakers[2]]["test"]
+    anchor = user[:int(2.4 * SR)]
+    short_s = (Script().add("quiet", silence(0.4)).add("user", user[3 * SR:5 * SR]).add("tv", tv[:2 * SR])
+               .add("user", user[6 * SR:int(7.1 * SR)]).add("quiet", silence(1.5)))
+
+    primed_iso, plain_iso = Heard(), Heard()
+    f_on = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=anchor, isolator=primed_iso)
+    f_off = Follow(FollowConfig(isolation_wake_primer=False), ACCURATE, embedder, vad, people, anchor=anchor,
+                   isolator=plain_iso)
+    for c in chunks(short_s.audio):
+        f_on.feed(c)
+        f_off.feed(c)
+    f_on.finish()
+    f_off.finish()
+
+    # The 2.4 s wake clip drops its last 0.4 s lag tail, leaving 2.0 s plus a 0.5 s zero gap (40,000 samples).
+    assert len(primed_iso.audio[-1]) - len(plain_iso.audio[-1]) == int(2.5 * SR)
+    assert np.array_equal(primed_iso.audio[-1][:2 * SR], anchor[:2 * SR])
+    assert not primed_iso.audio[-1][2 * SR:int(2.5 * SR)].any()
+    assert np.array_equal(primed_iso.audio[-1][int(2.5 * SR):], plain_iso.audio[-1])
+    assert f_on.released == f_off.released
+    assert np.allclose(f_on.cleaned_audio(), f_off.cleaned_audio())
+
+    # A long follow-up (> 1.8 s of user speech) needs no primer.
+    long_s = (Script().add("quiet", silence(0.4)).add("user", user[3 * SR:5 * SR]).add("quiet", silence(1.5))
+              .add("user", user[6 * SR:int(8.8 * SR)]).add("quiet", silence(1.5)))
+    long_on, long_off = Heard(), Heard()
+    for f, iso_m in ((Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=anchor, isolator=long_on), long_on),
+                     (Follow(FollowConfig(isolation_wake_primer=False), ACCURATE, embedder, vad, people,
+                             anchor=anchor, isolator=long_off), long_off)):
+        for c in chunks(long_s.audio):
+            f.feed(c)
+        f.finish()
+    assert np.array_equal(long_on.audio[-1], long_off.audio[-1])
+
+    # A wake clip dominated by another voice does not prime Isolation for the enrolled speaker.
+    bad_iso = Heard()
+    f_bad = Follow(FollowConfig(), ACCURATE, embedder, vad, people, speaker=ana.id,
+                   wake_primer=tv[:2 * SR], prior_audio=tv[2 * SR:4 * SR], isolator=bad_iso)
+    conv_s = Script().add("quiet", silence(0.2)).add("user", user[6 * SR:int(7.1 * SR)]).add("quiet", silence(1.2))
+    for c in chunks(conv_s.audio):
+        f_bad.feed(c)
+    f_bad.finish()
+    # Prior room audio fills the 2 s context before the turn without prepending the mismatched wake clip.
+    assert len(bad_iso.audio[0]) < int(4.5 * SR)
+
+
+def test_early_command_with_nonstop_loud_speech_avoids_looping_quiet_lead(household, speakers, voice, vad, embedder):
+    """When every half second of an early stream contains loud speech, Follow
+    must not repeat a half second of that speech three times as a quiet lead."""
+    people, ana, _ = household
+    user, tv = held_out(speakers[0]), voice[speakers[2]]["test"]
+    # Continuous speech across every 0.5 s window: overlap two speakers with a 0.25 s phase offset so no pause aligns.
+    base = np.tile(tv[SR:int(1.8 * SR)], 5)[:int(2.5 * SR)]
+    shifted = np.roll(base, SR // 4)
+    bed = (base + shifted) * (0.12 / (float(np.sqrt(np.mean(base ** 2))) + 1e-9))
+    cmd = user[2 * SR:int(3.2 * SR)] * (0.15 / (float(np.sqrt(np.mean(user[2 * SR:int(3.2 * SR)] ** 2))) + 1e-9))
+    stream = bed.copy()
+    stream[:len(cmd)] += cmd
+    stream = np.clip(stream, -0.95, 0.95).astype(np.float32)
+
+    iso_no_primer = Heard()
+    f = Follow(FollowConfig(isolation_wake_primer=False), ACCURATE, embedder, vad, people,
+               speaker=ana.id, isolator=iso_no_primer)
+    for c in chunks(stream):
+        f.feed(c)
+    f.finish()
+    assert iso_no_primer.audio and len(iso_no_primer.audio[0]) <= len(stream)
+
+
+def test_judged_turn_skipped_by_isolation_trims_back_to_user_bounds(household, speakers, voice, vad, embedder):
+    """A judged later turn holds extra lead and tail speech for Isolation to
+    clean. When Isolation returns near silence on every pass and the turn falls
+    back to raw audio, those extra stretches of the other voice are trimmed."""
+    people, _, _ = household
+    user, tv = held_out(speakers[0]), voice[speakers[2]]["test"]
+    reply = user[2 * SR:4 * SR]
+    tv_quiet = tv * float(0.5 * np.sqrt(np.mean(reply ** 2)) / (np.sqrt(np.mean(tv ** 2)) + 1e-9))
+    s = (Script().add("quiet", silence(0.3)).add("user", user[2 * SR:5 * SR]).add("quiet", silence(0.8))
+         .add("tv", tv_quiet[:2 * SR]).add("user", reply).add("tv", tv_quiet[2 * SR:4 * SR])
+         .add("quiet", silence(1.5)))
+
+    kept_full = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)], isolator=Halves())
+    skipped = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)],
+                     isolator=Absent({2, 3, 4}))
+    for c in chunks(s.audio):
+        kept_full.feed(c)
+        skipped.feed(c)
+    kept_full.finish()
+    ev_skip = skipped.finish()
+
+    assert skipped.isolation_skipped == 1
+    assert s.released_from("tv", skipped.released) + 0.5 < s.released_from("tv", kept_full.released)
+    assert s.released_from("tv", skipped.released) <= 0.2
+    sent_len = len(skipped.cleaned_audio())
+    assert sent_len == sum(b - a for a, b in skipped.released)
+    assert of(ev_skip, "stats")[0]["turns"] == 2
+
+
+def test_real_isolator_keeps_short_followup_and_removes_other_voice_when_primed(household, speakers, voice, vad,
+                                                                                embedder, isolator):
+    """On a 1 s follow-up mixed at equal level with another continuous voice,
+    priming Isolation with the session's wake clip removes the competing voice
+    while preserving the user's words and level."""
+    people, ana, _ = household
+    user, other = held_out(speakers[0]), held_out(speakers[2])
+    anchor = user[:2 * SR]
+    short_phrase = user[4 * SR:5 * SR]
+    bed = other[2 * SR:6 * SR].copy()
+    bed *= float(np.sqrt(np.mean(short_phrase ** 2)) / (np.sqrt(np.mean(bed ** 2)) + 1e-9))
+    mix = bed.copy()
+    mix[2 * SR:3 * SR] += short_phrase
+    ids, rows = people.voiceprints("accurate")
+    vp = rows[ids.index(ana.id)]
+
+    f = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=anchor, isolator=isolator)
+    primed = f._clean_with_primer(anchor, np.zeros(0, dtype=np.float32), mix, vp)
+
+    other_in = float(np.sqrt(np.mean(np.concatenate([mix[:int(1.8 * SR)], mix[int(3.2 * SR):]]) ** 2)))
+    other_primed = float(np.sqrt(np.mean(np.concatenate([primed[:int(1.8 * SR)], primed[int(3.2 * SR):]]) ** 2)))
+    user_primed = float(np.sqrt(np.mean(primed[2 * SR:3 * SR] ** 2)))
+    user_ref = float(np.sqrt(np.mean(short_phrase ** 2)))
+    assert 20 * np.log10((other_primed + 1e-9) / (other_in + 1e-9)) < -20.0
+    assert si_sdr(primed[2 * SR:3 * SR], short_phrase) - si_sdr(mix[2 * SR:3 * SR], short_phrase) >= 6.0
+    assert abs(20 * np.log10((user_primed + 1e-9) / (user_ref + 1e-9))) < 3.0
+
+
+def test_channel_shifted_voiceprint_retries_with_in_session_voice(household, speakers, voice, vad, embedder):
+    """When echo cancellation shifts the live channel away from the enrolled
+    profile and Isolation extracts the wrong speaker on the first pass, Follow
+    retries with an adapted voiceprint blended from the session's strong user
+    checks."""
+    people, ana, _ = household
+    user, tv = held_out(speakers[0]), voice[speakers[2]]["test"]
+    ids, rows = people.voiceprints("accurate")
+    stored_vp = rows[ids.index(ana.id)].copy()
+
+    class NeedsAdapted:
+        def __init__(self) -> None:
+            self.vps: list[np.ndarray] = []
+
+        def clean(self, audio: np.ndarray, voiceprint: np.ndarray) -> np.ndarray:
+            self.vps.append(voiceprint.copy())
+            if np.allclose(voiceprint, stored_vp, atol=1e-4):
+                return np.tile(tv[:2 * SR], int(np.ceil(len(audio) / (2 * SR))))[:len(audio)].astype(np.float32) * 0.5
+            return audio * 0.5
+
+    iso = NeedsAdapted()
+    s = (Script().add("quiet", silence(0.3)).add("user", user[2 * SR:int(4.2 * SR)])
+         .add("tv", tv[:int(1.8 * SR)]).add("quiet", silence(1.2)))
+    f = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=user[:int(1.4 * SR)], isolator=iso)
+    events = [e for c in chunks(s.audio) for e in f.feed(c)] + f.finish()
+    steps = [p for p in f.timeline if p["kind"] == "isolated"]
+    assert len(iso.vps) == 2 and steps[0].get("again") is True
+    assert not np.allclose(iso.vps[1], stored_vp, atol=1e-3)
+    sent = np.concatenate([e["audio"] for e in of(events, "audio") if not (e.get("keepalive") or e.get("tail"))])
+    raw_kept = np.concatenate([s.audio[a:b] for a, b in f.released])
+    assert np.allclose(sent, raw_kept * 0.5)
+
+
+def test_face_confirmed_weak_tv_opening_is_left_out(household, speakers, voice, vad, embedder):
+    """When Face Recognition confirms the person at the kiosk during a TV wake
+    false start, a weak opening followed by clearly non-user speech stays
+    tentative and is dropped even when Isolation returns non-silent audio."""
+    people, ana, _ = household
+    tv = voice[speakers[2]]["test"]
+    ids, rows = people.voiceprints("accurate")
+    ana_vp = rows[ids.index(ana.id)].copy()
+    tv_emb = embedder.embed(tv[:2 * SR])
+    tv_emb = tv_emb / max(float(np.linalg.norm(tv_emb)), 1e-9)
+
+    class BlendedEmbedder:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def embed(self, audio: np.ndarray) -> np.ndarray:
+            self.calls += 1
+            # Call 1 (wake anchor) confirms Ana via face (~0.40), call 2 (first check) barely opens (~0.35), rest are TV.
+            if self.calls in (1, 2):
+                w = 0.40 if self.calls == 1 else 0.35
+                perp = tv_emb - float(ana_vp @ tv_emb) * ana_vp
+                perp = perp / max(float(np.linalg.norm(perp)), 1e-9)
+                return (w * ana_vp + float(np.sqrt(max(0.0, 1.0 - w * w))) * perp).astype(np.float32)
+            return embedder.embed(audio)
+
+    s = Script().add("quiet", silence(0.35)).add("tv", tv[:int(3.2 * SR)]).add("quiet", silence(1.2))
+    f = Follow(FollowConfig(face=lambda: ana.id), ACCURATE, BlendedEmbedder(), vad, people,
+               anchor=tv[4 * SR:int(5.2 * SR)], isolator=Halves())
+    events = [e for c in chunks(s.audio) for e in f.feed(c)] + f.finish()
+    assert f.turns == 0 and f.left_out == 1
+    assert not of(events, "turn_start")
+
+
+def test_seamless_short_wake_tail_still_allows_wake_primer(household, speakers, voice, vad, embedder):
+    """With vsWakeWord seamless streaming only a short tail (< 1 s) of the wake
+    word lands in the command stream, so the wake primer remains available."""
+    people, _, _ = household
+    user = held_out(speakers[0])
+    anchor = user[:2 * SR]
+    f = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=anchor, isolator=Halves())
+    f._wake_end = int(0.28 * SR)
+    assert f._valid_primer(0, f._ref) is not None
+    f._wake_end = int(1.2 * SR)
+    assert f._valid_primer(0, f._ref) is None

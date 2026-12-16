@@ -2,6 +2,12 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
+## Unreleased
+
+### Fixes
+- **Better voice removal on short follow-ups and commands with Isolation.** With Isolation on, a short follow-up of about a second such as "Okay, thank you" said over a TV or another voice often came back with the other voice still in it. Short follow-ups now pass the session's verified wake word clip and a half second of silence in front of the turn for Isolation, including on seamless wake word streams where only a short tail of the wake word enters the command stream. Continuing Assist follow-ups also carry over the wake clip, the previous turn's last 2 seconds of room audio and the session's voice embeddings even when **Keep audio** is off. If an unprimed turn comes back quieter than the silence floor or if neural echo cancellation shifts the live channel enough for Isolation to extract the wrong voice, the turn runs once more with an adapted voiceprint from the session's strong user checks. Early turns with nonstop loud speech no longer repeat a half second of speech as room lead-in. Judged follow-ups that still fall back to raw audio now trim off the extra lead and tail speech held for Isolation.
+- **Fewer TV turns accepted on Assist follow-ups and face-confirmed wake-ups.** Assist follow-ups opened on a continuing connection ignored turn judging and re-ran wake word matching when the kiosk re-sent the initial wake clip, letting TV speech start and pass a follow-up turn. Continuing Assist follow-ups now keep the conversation speaker state and judge each turn against the user and competing voices from earlier turns. Weak openings confirmed by Face Recognition during a noisy wake-up also stay tentative until user speech clears the turn-start threshold. Weak openings followed by competing speech are dropped when Isolation's output matches the other voice. First commands that start mid-utterance right after a single straddling voice check also keep up to 0.35 seconds of the speech run so the first word is not cut off.
+
 ## v2026.12.10 - 2026-12-13
 
 ### Fixes

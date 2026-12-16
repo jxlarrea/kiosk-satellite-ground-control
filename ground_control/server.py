@@ -556,36 +556,38 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
     ended_by: str | None = None
     heard = 0
     """Samples of the session's audio that have arrived."""
-    if mode == "follow":
-        anchor = None
-        if isinstance(start.get("anchor"), str):
-            try:
-                anchor = pcm16_to_float(base64.b64decode(start["anchor"]))[: 3 * 16000]
-            except ValueError:
-                anchor = None
-        speaker = start.get("speaker") if isinstance(start.get("speaker"), str) else None
-        isolation = start.get("isolation") is not False
-        # A follow-up has no wake word of its own: nothing to leave out.
-        first = speaker is None and not start.get("continues")
-        # A short answer is only for a reply to something Home Assistant
-        # asked. A kiosk that doesn't say how the turn started: None.
-        asked = wake["interaction"] in ASKED if "interaction" in wake else None
-        device = start.get("device_id")
-        known = vm.hub.kiosks.get(device) if isinstance(device, str) else None
-        feats = (known.features or {}) if known else {}
-        face = (lambda: vm.at_kiosk.get(device)) if feats.get("face_confirms_voice") and feats.get("face_recognition") \
-            else None
-        # The kiosk's own Wake Word Aligner switch. A kiosk that doesn't say
-        # (an older Kiosk Satellite) has it on.
-        align = start.get("wake_word_aligner") is not False
-        session = await vm.run(vm.new_follow, policy, anchor, people, speaker, isolation, wake if first else None,
-                               asked, face, align)
-    else:
-        session = vm.new_session(mode=mode, policy=policy, people=people)
     device_id = start.get("device_id")
     # A follow-up in a conversation joins the session of its first turn.
     joins = start.get("continues") if mode == "follow" else None
     joins = joins if await vm.run(vm.sessions.continuing, joins, device_id) else None
+    if mode == "follow":
+        speaker = start.get("speaker") if isinstance(start.get("speaker"), str) else None
+        isolation = start.get("isolation") is not False
+        # A follow-up has no wake word of its own: nothing to leave out.
+        first = speaker is None and not start.get("continues")
+        anchor = None
+        if first and isinstance(start.get("anchor"), str):
+            try:
+                anchor = pcm16_to_float(base64.b64decode(start["anchor"]))[: 3 * 16000]
+            except ValueError:
+                anchor = None
+        # A short answer is only for a reply to something Home Assistant
+        # asked. A kiosk that doesn't say how the turn started: None.
+        asked = wake["interaction"] in ASKED if "interaction" in wake else None
+        known = vm.hub.kiosks.get(device_id) if isinstance(device_id, str) else None
+        feats = (known.features or {}) if known else {}
+        face = (lambda: vm.at_kiosk.get(device_id)) if feats.get("face_confirms_voice") and feats.get("face_recognition") \
+            else None
+        # The kiosk's own Wake Word Aligner switch. A kiosk that doesn't say
+        # (an older Kiosk Satellite) has it on.
+        align = start.get("wake_word_aligner") is not False
+        wake_primer, prior_audio, prior_user_emb, prior_other_embs = (
+            await vm.run(vm.sessions.continuation_state, joins) if joins else (None, None, None, [])
+        )
+        session = await vm.run(vm.new_follow, policy, anchor, people, speaker, isolation, wake if first else None,
+                               asked, face, align, wake_primer, prior_audio, prior_user_emb, prior_other_embs)
+    else:
+        session = vm.new_session(mode=mode, policy=policy, people=people)
     sid = joins or new_id()
     kiosk = vm.hub.seen(device_id, start.get("device_name"))
     if kiosk:
@@ -715,11 +717,12 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
                 # Silence after each turn, included in the sent recording.
                 record["tail_s"] = session.tail_s
         clean = sent if mode == "follow" else session.cleaned_audio()
+        voice_state = session.session_voice_state() if mode == "follow" else None
         if joins:
-            await vm.run(vm.sessions.append, sid, record, session.raw_audio(), clean)
+            await vm.run(vm.sessions.append, sid, record, session.raw_audio(), clean, voice_state)
         else:
             await vm.run(vm.sessions.save, record, session.raw_audio(), clean,
-                         getattr(session, "anchor_audio", None))
+                         getattr(session, "anchor_audio", None), None, voice_state)
         vm.hub.publish({"type": "session_end", "session": sid, "device_id": device_id, "stats": stats})
         if not ws.closed:
             await ws.close()

@@ -116,6 +116,15 @@ class FollowConfig:
     user for absent in a command of about a second. Trimming had already
     judged those words the user's. In saved sessions a turn came back within
     2 dB of what went in, or 28 to 49 dB under it."""
+    isolation_wake_primer: bool = True
+    """Prepend the session's verified wake word clip and a half second of
+    silence before short follow-up turns and when retrying an unprimed turn
+    that fell below ``isolation_floor_db``."""
+    isolation_primer_min_score: float = 0.35
+    """Minimum cosine similarity between the wake clip and the active
+    voiceprint before that clip is used as an isolation primer."""
+    isolation_primer_speech_s: float = 1.8
+    """Maximum user speech duration in seconds for priming a follow-up turn."""
     tail_keep_s: float = 0.25
     """When another voice starts right as the user finishes, with no pause
     between, the check straddling the two is mostly the other voice and
@@ -383,12 +392,21 @@ class FollowConfig:
     (``answer_line_share``): 0.32 with the Accurate model."""
 
 
+def _unit(v: np.ndarray) -> np.ndarray:
+    n = float(np.linalg.norm(v))
+    return (v / max(n, 1e-9)).astype(np.float32)
+
+
 class Follow:
     def __init__(self, cfg: FollowConfig, model: SpeakerModel, embedder: Embedder,
                  vad: VadModel, people: People, anchor: np.ndarray | None = None,
                  speaker: str | None = None, isolator=None,
                  wake_word_end: Callable[[np.ndarray, np.ndarray], Any] | None = None,
-                 late_start: bool = False) -> None:
+                 late_start: bool = False,
+                 wake_primer: np.ndarray | None = None,
+                 prior_audio: np.ndarray | None = None,
+                 prior_user_emb: np.ndarray | None = None,
+                 prior_other_embs: list[np.ndarray] | None = None) -> None:
         """``wake_word_end``: finds the end of the wake word from the anchor
         and the start of the stream (``Aligner.find``), for a kiosk with "Talk
         right after the wake word" on. Without it nothing is looked for.
@@ -473,6 +491,14 @@ class Follow:
         self.in_turn = False
         self.turns = 0
         self._turn_start = 0
+        self._tight_start = 0
+        self._used_primer = False
+        self._is_continuation = bool(speaker) and anchor is None
+        self._prior_audio = prior_audio.astype(np.float32) if prior_audio is not None else None
+        self._primer_raw = wake_primer.astype(np.float32) if wake_primer is not None else None
+        self._primer_emb: np.ndarray | None = None
+        self._prior_user_emb = prior_user_emb.astype(np.float32) if prior_user_emb is not None else None
+        self._prior_other_embs = [e.astype(np.float32) for e in (prior_other_embs or [])]
         self._last_user_end = 0
         self._last_other_end = 0
         self._heard_user_end = 0
@@ -527,6 +553,17 @@ class Follow:
             self._take_anchor(anchor.astype(np.float32))
         if speaker and not self._identified:
             self._take_speaker(speaker)
+        if self.speaker and self.speaker.get("by") == "conversation":
+            self._is_continuation = True
+        if self._primer_raw is None and self.anchor_audio is not None and len(self.anchor_audio) >= SR:
+            self._primer_raw = self.anchor_audio
+            self._primer_emb = self._anchor_emb
+        elif self._primer_raw is not None and len(self._primer_raw) >= SR:
+            probs = self._vad_model.stream().feed(self._primer_raw)
+            parts = [self._primer_raw[i * FRAME:(i + 1) * FRAME] for i, p in enumerate(probs)
+                     if p >= self.cfg.speech_threshold]
+            if len(parts) * FRAME >= self.cfg.min_anchor_speech_s * SR:
+                self._primer_emb = self.embedder.embed(np.concatenate(parts))
         if self._ref is None and len(self._house_rows):
             # No wake word (a manual start): the user is whoever of the
             # household talks, and a voice nobody enrolled, like a TV, is not.
@@ -848,7 +885,7 @@ class Follow:
 
     def _start_line(self) -> float | None:
         """The score a voice needs to start a turn after the first, or None inside a turn."""
-        if self.in_turn or self.turns == 0:
+        if self.in_turn or (self.turns == 0 and not self._is_continuation):
             return None
         m = self.model
         if self._judging():
@@ -1040,7 +1077,8 @@ class Follow:
         fs, fe = f * FRAME, (f + 1) * FRAME
         # The frame the wake word ends in counts from where it ends.
         fs = max(fs, min(self._wake_end, fe))
-        keep = cfg.judge_tail_s if self._tentative and self.turns > 1 else cfg.tail_keep_s
+        later = self.turns > 1 or (self.turns == 1 and self._is_continuation)
+        keep = cfg.judge_tail_s if self._tentative and later else cfg.tail_keep_s
         tail = (label == "other" and self.in_turn and self._prev_label in ("user", "tail")
                 and fe - self._heard_user_end <= int(keep * SR))
         self._prev_label = "tail" if tail else label
@@ -1062,10 +1100,12 @@ class Follow:
                 # The first window can contain both the recognized wake
                 # word and a TV. Wait for support before announcing a weak
                 # match, so a false start won't close the kiosk's stream.
-                opening = (self.turns == 0 and self.isolator is not None and self.model.key == ISOLATOR_MODEL
-                           and self.speaker is not None and self.speaker.get("by") == "wake_word"
+                opening = (self.turns == 0 and not self._is_continuation
+                           and self.isolator is not None and self.model.key == ISOLATOR_MODEL
+                           and self.speaker is not None and self.speaker.get("by") in ("wake_word", "face")
                            and self.model.other_threshold <= self._label_score < self._start_score())
-                self._tentative = opening or (self.turns >= 1 and self._judging())
+                will_judge = (self.turns >= 1 or self._is_continuation) and self._judging()
+                self._tentative = opening or will_judge
                 self._tentative_events = []
                 self._turn_peak = self._label_score if opening else 0.0
                 self.in_turn = True
@@ -1075,12 +1115,23 @@ class Follow:
                 self._turn_user_s = 0.0
                 if not self._tentative:
                     events.append({"type": "turn_start", "t": round(fs / SR, 3), "turn": self.turns})
-                if self._tentative and self.turns > 1:
+                tight_from = max(fs - int(cfg.pad_s * SR), self._last_other_end, self._decided_floor(),
+                                 self._wake_end, self._after_answer(fs))
+                if (self.turns == 1 and not self._is_continuation and not opening
+                        and self.isolator is not None and self.model.key == ISOLATOR_MODEL
+                        and self._last_other_end == fs):
+                    prev_other = [sc for c, sc in self._checks if c < fs and sc < self.model.other_threshold]
+                    if len(prev_other) == 1 and prev_other[0] >= self.model.other_threshold - 0.03:
+                        r0, _ = self._run(f)
+                        run_start = max(r0 * FRAME, self._decided_floor(), self._wake_end, self._after_answer(fs))
+                        if fs - run_start <= int(0.55 * SR):
+                            tight_from = max(fs - int(0.35 * SR), run_start)
+                self._tight_start = tight_from
+                if self._tentative and (self.turns > 1 or self._is_continuation):
                     # Held and cleaned by Isolation: the speech before it comes along, whatever it was taken for.
                     pad_from = max(fs - int(cfg.judge_lead_s * SR), self._decided_floor(), self._wake_end, self._base)
                 else:
-                    pad_from = max(fs - int(cfg.pad_s * SR), self._last_other_end, self._decided_floor(),
-                                   self._wake_end)
+                    pad_from = tight_from
                 # Never the assistant's own answer.
                 pad_from = max(pad_from, self._after_answer(fs))
                 if pad_from < fs:
@@ -1093,13 +1144,15 @@ class Follow:
             self._other_reported = False
             self._turn_user_s += FRAME / SR
             # One check covers about one cadence, rounded to whole VAD frames.
-            if (self._tentative and self.turns == 1
-                    and (self._turn_user_s * SR > self._cadence + FRAME or self._turn_peak >= self._start_score())):
+            if (self._tentative and self.turns == 1 and not self._is_continuation
+                    and (self._turn_peak >= self._start_score()
+                         or ((self.speaker is None or self.speaker.get("by") != "face")
+                             and self._turn_user_s * SR > self._cadence + FRAME))):
                 self._tentative = False
                 events.append({"type": "turn_start", "t": round(self._turn_start / SR, 3), "turn": 1})
                 events.extend(self._tentative_events)
                 self._tentative_events = []
-            if self.turns == 1 or not self._identified or self._ref_kind in ("anchor", "first"):
+            if (self.turns == 1 and not self._is_continuation) or not self._identified or self._ref_kind in ("anchor", "first"):
                 self._user_speech.append((fs, fe))
                 self._maybe_identify(events, fe)
                 self._maybe_own(fe)
@@ -1153,7 +1206,7 @@ class Follow:
     def _end_turn(self, events: list[dict[str, Any]]) -> None:
         self.in_turn = False
         self._pending_gap = []
-        first = self.turns == 1
+        first = self.turns == 1 and not self._is_continuation
         early = first and bool(self._held)
         if early:
             # Isolation keeps the voice of the voiceprint it is given: who the
@@ -1236,6 +1289,7 @@ class Follow:
             try:
                 if look is not None and look[:2] == (ctx, self.n) and look[2] is voiceprint:
                     around = look[3]  # what recognized the user is what goes out
+                    self._used_primer = False
                 else:
                     around = self._isolated(ctx, self.n, start, voiceprint)
             except IsolationFailed as err:
@@ -1273,6 +1327,65 @@ class Follow:
                     self.timeline.append(step)
                     self._leave_out(held)
                     return False
+            adapted_vp = self._adapted_voiceprint(voiceprint, start, end) if not opening else None
+            cached_la: int | None = None
+            cached_emb: np.ndarray | None = None
+            out_sc_0 = -1.0
+            if not gone and adapted_vp is not None and self._turn_peak >= m_.threshold - 0.03:
+                cached_la, lb0 = self._loudest(around, ctx, start, end)
+                cached_emb = self._turn_embedding(around, ctx, cached_la, lb0)
+                out_sc_0 = float(voiceprint @ cached_emb)
+            primer = self._valid_primer(ctx, voiceprint) if (gone and not self._used_primer and not opening) else None
+            can_retry_gone = gone and not opening and (not judge or strong or not self.cfg.judge_retry_strong_only)
+            wrong_voice = not gone and cached_emb is not None and out_sc_0 < m_.threshold - 0.08
+            if (can_retry_gone and (primer is not None or adapted_vp is not None)) or wrong_voice:
+                t_r = time.perf_counter()
+                vp_r = adapted_vp if adapted_vp is not None else voiceprint
+                try:
+                    if can_retry_gone and primer is not None:
+                        cand = self._clean_with_primer(primer, np.zeros(0, dtype=np.float32),
+                                                       self._audio(ctx, self.n).copy(), vp_r)
+                    else:
+                        cand = self._isolated(ctx, self.n, start, vp_r)
+                except IsolationFailed:
+                    cand = None
+                ms_r = round((time.perf_counter() - t_r) * 1000)
+                self.isolated_ms += ms_r
+                step["ms"] += ms_r
+                if cand is not None:
+                    back_r = np.concatenate([cand[a - ctx:b - ctx] for a, b in held])
+                    db_r = 20 * np.log10((float(np.sqrt(np.mean(back_r ** 2))) + 1e-9)
+                                         / (float(np.sqrt(np.mean(went_in ** 2))) + 1e-9))
+                    if db_r >= self.cfg.isolation_floor_db:
+                        if gone:
+                            accept_r = True
+                            new_la, new_emb = None, None
+                        else:
+                            new_la, lb_a = self._loudest(cand, ctx, start, end)
+                            new_emb = self._turn_embedding(cand, ctx, new_la, lb_a)
+                            sc_ad = float(voiceprint @ new_emb)
+                            accept_r = sc_ad > out_sc_0 + 0.04
+                        if accept_r:
+                            around, kept_db, gone = cand, db_r, False
+                            cleaned_span = around[start - ctx:end - ctx]
+                            came_back = back_r
+                            cached_la, cached_emb = new_la, new_emb
+                            step.update(again=True)
+            if opening and not gone and self._other_reported:
+                other_after = [self._check_embs[c] for c, sc in self._checks
+                               if sc < m_.other_threshold and c > start and c in self._check_embs]
+                if len(other_after) >= 2:
+                    la, lb = self._loudest(around, ctx, start, end)
+                    emb_out = self._turn_embedding(around, ctx, la, lb)
+                    sc_u = float(voiceprint @ emb_out)
+                    sc_o = float(_unit(np.sum(other_after, axis=0)) @ emb_out)
+                    if sc_u < self.cfg.judge_line and sc_u - sc_o < self.cfg.judge_margin:
+                        self.left_out += 1
+                        step.update(left_out=True, opening=True, score=round(sc_u - sc_o, 3),
+                                    line=round(self.cfg.judge_margin, 3), to_other=round(sc_o, 3))
+                        self.timeline.append(step)
+                        self._leave_out(held)
+                        return False
             if judge:
                 step.update(peak=round(self._turn_peak, 3), **self._raw_scores(start, end))
             if judge and gone and (strong or not self.cfg.judge_retry_strong_only):
@@ -1292,7 +1405,10 @@ class Follow:
                     if db >= self.cfg.isolation_floor_db:
                         around, ctx, kept_db, gone = again, near, db, False
                         cleaned_span = around[start - ctx:end - ctx]
+                        cached_la, cached_emb = None, None
                         step.update(again=True)
+            tight_lo = max(start, self._tight_start)
+            tight_hi = min(end, self._heard_user_end + int(self.cfg.tail_keep_s * SR))
             if judge:
                 if gone:
                     # Isolation hears none of the user in it, as it now and then does with a short command
@@ -1302,8 +1418,11 @@ class Follow:
                     line = self._start_score()
                 else:
                     # What Isolation kept is judged where it kept the most: its loudest second and a half.
-                    la, lb = self._loudest(around, ctx, start, end)
-                    embedding = self._turn_embedding(around, ctx, la, lb)
+                    if cached_emb is not None and cached_la is not None:
+                        la, embedding = cached_la, cached_emb
+                    else:
+                        la, lb = self._loudest(around, ctx, start, end)
+                        embedding = self._turn_embedding(around, ctx, la, lb)
                     near_ = self._session_scores(embedding, la)
                     step.update(near_)
                     score = max(float(self._ref @ embedding), near_.get("to_user", -1.0))
@@ -1325,9 +1444,16 @@ class Follow:
                 # Near silence for words Trimming took for the user's: not used.
                 self.isolation_skipped += 1
                 step.update(skipped=True, kept_db=round(kept_db))
+                if judge and tight_lo < tight_hi:
+                    if tight_lo > start:
+                        self._leave_out([(start, tight_lo)])
+                    if tight_hi < end:
+                        self._leave_out([(tight_hi, end)])
+                    held = [(max(a, tight_lo), min(b, tight_hi)) for a, b in held
+                            if min(b, tight_hi) > max(a, tight_lo)]
             else:
                 # Only touch the audio after all speaker and turn decisions.
-                if (self.turns == 1 and self.speaker and self.speaker.get("id")
+                if (self.turns == 1 and not self._is_continuation and self.speaker and self.speaker.get("id")
                         and self.speaker.get("by") != "conversation"):
                     cleaned_span = self._clean_start(span, cleaned_span, held[0], voiceprint, step)
                 span = cleaned_span
@@ -1410,17 +1536,120 @@ class Follow:
         # Never into the turn itself: then it goes as it is.
         return ctx + over if ctx + over <= start else ctx
 
+    def _adapted_voiceprint(self, default_vp: np.ndarray, start: int, end: int) -> np.ndarray | None:
+        """Blend the stored voiceprint with strong in-session user checks when echo cancellation shifts the channel."""
+        has_other = bool(self._prior_other_embs) or any(sc < self.model.other_threshold for _, sc in self._checks)
+        if not has_other:
+            return None
+        hi = [self._check_embs[c] for c, sc in self._checks
+              if start - self._win // 2 <= c <= end + self._win // 2
+              and sc >= self.model.threshold - 0.03 and c in self._check_embs]
+        if self._anchor_emb is not None and self.turns == 1 and not self._is_continuation:
+            if float(default_vp @ self._anchor_emb) >= self.model.threshold:
+                hi = [*hi, self._anchor_emb]
+        if len(hi) >= 2:
+            e_turn = _unit(np.sum(hi, axis=0))
+            return _unit(0.35 * default_vp + 0.65 * e_turn)
+        if self._prior_user_emb is not None:
+            return _unit(0.35 * default_vp + 0.65 * self._prior_user_emb)
+        return None
+
+    def session_voice_state(self) -> tuple[np.ndarray | None, list[np.ndarray]]:
+        """The user's voice and any other voice heard in this turn, to carry into follow-up sockets."""
+        hi = [self._check_embs[c] for c, sc in self._checks
+              if sc >= self.model.threshold + 0.02 and c in self._check_embs]
+        if self._anchor_emb is not None and self.speaker and self.speaker.get("by") == "wake_word":
+            hi.append(self._anchor_emb)
+        u_emb = _unit(np.sum(hi, axis=0)) if hi else self._prior_user_emb
+        if u_emb is not None and self._prior_user_emb is not None and hi:
+            u_emb = _unit(u_emb + self._prior_user_emb)
+        lo = [self._check_embs[c] for c, sc in self._checks
+              if sc < self.model.other_threshold - 0.03 and c in self._check_embs]
+        others = (self._prior_other_embs + lo)[-16:]
+        return u_emb, others
+
+    def _valid_primer(self, ctx: int, voiceprint: np.ndarray) -> np.ndarray | None:
+        if not self.cfg.isolation_wake_primer or self._primer_raw is None or len(self._primer_raw) < SR:
+            return None
+        if self._wake_end - ctx >= SR:
+            return None
+        ref = self._ref if self._ref is not None else voiceprint
+        if self._primer_emb is None or float(ref @ self._primer_emb) < self.cfg.isolation_primer_min_score:
+            return None
+        wk = self._primer_raw
+        if len(wk) > 2 * SR:
+            wk = wk[:max(2 * SR, len(wk) - int(0.4 * SR))]
+        return wk
+
+    def _clean_with_primer(self, primer: np.ndarray, extra_room: np.ndarray, seg: np.ndarray,
+                           voiceprint: np.ndarray) -> np.ndarray:
+        if len(extra_room) and self.cfg.isolation_fit != "zeros":
+            rem_room = (len(extra_room) + len(seg)) % ISOLATOR_QUANTUM
+            if rem_room:
+                trim = min(rem_room, len(extra_room))
+                extra_room = extra_room[trim:]
+                rem_room = (len(extra_room) + len(seg)) % ISOLATOR_QUANTUM
+                if rem_room:
+                    extra_room = np.concatenate([np.zeros(ISOLATOR_QUANTUM - rem_room, dtype=np.float32), extra_room])
+        body = np.concatenate([extra_room, seg]) if len(extra_room) else seg
+        gap = ISOLATOR_QUANTUM + (-len(primer) % ISOLATOR_QUANTUM)
+        pref_len = len(primer) + gap + len(extra_room)
+        out = self.isolator.clean(np.concatenate([primer, np.zeros(gap, dtype=np.float32), body]), voiceprint)
+        return out[pref_len:]
+
     def _isolated(self, ctx: int, end: int, start: int, voiceprint: np.ndarray) -> np.ndarray:
         """What the Voice Isolator makes of the audio from ``ctx`` to ``end``
-        for a turn that starts at ``start``, with the room's quiet in front
-        of it when the turn starts early in the stream (``isolation_quiet_lead_s``)."""
+        for a turn that starts at ``start``, primed with the wake clip on short
+        follow-ups or with the room's quiet in front when the turn starts early
+        in the stream (``isolation_quiet_lead_s``)."""
+        self._used_primer = False
+        seg = self._audio(ctx, end).copy()
+        is_cont = (self.speaker is not None and self.speaker.get("by") == "conversation") or self._is_continuation
+        is_later = self.turns > 1 or is_cont
+        is_short = self._turn_user_s <= self.cfg.isolation_primer_speech_s
+        is_early = start < int(self.cfg.isolation_context_s * SR) and self._base == 0
+
+        extra_room = np.zeros(0, dtype=np.float32)
+        if is_cont and self._prior_audio is not None and ctx == 0 and is_early:
+            want = int(self.cfg.isolation_context_s * SR) - start
+            extra_room = self._prior_audio[-min(len(self._prior_audio), want):]
+
+        primer = self._valid_primer(ctx, voiceprint)
+        if is_later and is_short and primer is not None:
+            self._used_primer = True
+            return self._clean_with_primer(primer, extra_room, seg, voiceprint)
+
+        if len(extra_room):
+            body = np.concatenate([extra_room, seg])
+            if self.cfg.isolation_fit != "zeros":
+                rem = len(body) % ISOLATOR_QUANTUM
+                if rem:
+                    trim = min(rem, len(extra_room))
+                    extra_room = extra_room[trim:]
+                    body = np.concatenate([extra_room, seg])
+                    rem2 = len(body) % ISOLATOR_QUANTUM
+                    if rem2:
+                        extra_room = np.concatenate([np.zeros(ISOLATOR_QUANTUM - rem2, dtype=np.float32), extra_room])
+                        body = np.concatenate([extra_room, seg])
+            out = self.isolator.clean(body, voiceprint)
+            return out[len(extra_room):]
+
         lead_n = int(self.cfg.isolation_quiet_lead_s * SR)
-        if not lead_n or self._base or start >= int(self.cfg.isolation_context_s * SR) or end < ISOLATOR_QUANTUM:
-            return self.isolator.clean(self._audio(ctx, end).copy(), voiceprint)
-        heard = self._audio(max(0, end - 6 * SR), end)
+        if not lead_n or self._base or not is_early or end < ISOLATOR_QUANTUM:
+            return self.isolator.clean(seg, voiceprint)
+        heard_from = max(0, end - 6 * SR)
+        heard = self._audio(heard_from, end)
         at = min(range(0, len(heard) - ISOLATOR_QUANTUM + 1, 800),
                  key=lambda i: float(np.mean(heard[i:i + ISOLATOR_QUANTUM] ** 2)))
-        lead = np.resize(heard[at:at + ISOLATOR_QUANTUM], lead_n)
+        chunk = heard[at:at + ISOLATOR_QUANTUM]
+        f0, f1 = (heard_from + at) // FRAME, (heard_from + at + ISOLATOR_QUANTUM) // FRAME
+        if (sum(self._speech[f0:f1]) >= max(1, (f1 - f0) // 2)
+                and 10 * np.log10(float(np.mean(chunk ** 2)) + 1e-12) > -26.0):
+            if is_later and primer is not None:
+                self._used_primer = True
+                return self._clean_with_primer(primer, np.zeros(0, dtype=np.float32), seg, voiceprint)
+            return self.isolator.clean(seg, voiceprint)
+        lead = np.resize(chunk, lead_n)
         # From the stream's first sample, with the start of the lead cut so the whole is a number of half seconds.
         lead = lead[(lead_n + end) % ISOLATOR_QUANTUM:]
         out = self.isolator.clean(np.concatenate([lead, self._audio(0, end)]), voiceprint)
@@ -1438,14 +1667,19 @@ class Follow:
     def _raw_scores(self, a: int, b: int) -> dict[str, float]:
         """The checks inside a held turn against the voices of this session, as the kiosk heard them."""
         mine = [self._check_embs[c] for c, _ in self._checks if a <= c <= b and c in self._check_embs]
-        other = [self._check_embs[c] for c, sc in self._checks
-                 if sc < self.model.other_threshold and self._first_turn_end < c <= a - self._win // 2 and c in self._check_embs]
+        other = list(self._prior_other_embs) + [
+            self._check_embs[c] for c, sc in self._checks
+            if sc < self.model.other_threshold and self._first_turn_end < c <= a - self._win // 2 and c in self._check_embs
+        ]
         if not mine or len(other) < 2:
             return {}
-        o = np.sum(other, axis=0)
-        o = o / max(float(np.linalg.norm(o)), 1e-9)
+        o = _unit(np.sum(other, axis=0))
         out = {"raw_other": round(float(np.mean([o @ e for e in mine])), 3)}
         u = self._session_user()
+        if u is not None and self._prior_user_emb is not None:
+            u = _unit(u + self._prior_user_emb)
+        elif u is None:
+            u = self._prior_user_emb
         if u is not None:
             out["raw_user"] = round(float(np.mean([u @ e for e in mine])), 3)
         return out
@@ -1508,13 +1742,19 @@ class Follow:
         other voice as heard in the checks under the other-voice line."""
         out: dict[str, float] = {}
         u = self._session_user()
+        if u is not None and self._prior_user_emb is not None:
+            u = _unit(u + self._prior_user_emb)
+        elif u is None:
+            u = self._prior_user_emb
         if u is not None:
             out["to_user"] = round(float(u @ e), 3)
-        other = [self._check_embs[c] for c, sc in self._checks
-                 if sc < self.model.other_threshold and self._first_turn_end < c <= a - self._win // 2 and c in self._check_embs]
+        other = list(self._prior_other_embs) + [
+            self._check_embs[c] for c, sc in self._checks
+            if sc < self.model.other_threshold and self._first_turn_end < c <= a - self._win // 2 and c in self._check_embs
+        ]
         if len(other) >= 2:
-            o = np.sum(other, axis=0)
-            out["to_other"] = round(float(o @ e / max(float(np.linalg.norm(o)), 1e-9)), 3)
+            o = _unit(np.sum(other, axis=0))
+            out["to_other"] = round(float(o @ e), 3)
         return out
 
     def _leave_out(self, held: list[tuple[int, int]]) -> None:
