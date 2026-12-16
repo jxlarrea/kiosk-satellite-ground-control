@@ -132,13 +132,13 @@ Trimming cuts other voices out between the user's words. Isolation uses the user
 
 | Machine | Time for Isolation |
 | --- | --- |
-| NVIDIA GB10 | 59 ms with `KEEP_GPU_MEMORY=true`, about 90 ms without it |
-| NVIDIA RTX 4000 SFF Ada | 60 ms |
-| NVIDIA RTX 3050 | 120 ms |
+| NVIDIA GB10 | 50 ms with `KEEP_GPU_MEMORY=true`, about 80 ms without it |
+| NVIDIA RTX 4000 SFF Ada | 51 ms |
+| NVIDIA RTX 3050 | 101 ms |
 | AMD GPU with the [Vulkan image](installation.md#amd-gpu) | Depends on the GPU |
-| Intel i9-13900H | 465 ms |
-| MacBook Pro with an M5 Pro in Docker Desktop | 379 ms |
-| Intel N100 | 2.55 s |
+| Intel i9-13900H | 349 ms |
+| MacBook Pro with an M5 Pro in Docker Desktop | 284 ms |
+| Intel N100 | 1.91 s |
 | Raspberry Pi 4 | Too slow |
 
 For the total delay including Trimming, see [Performance Benchmarks](../README.md#performance-benchmarks). Isolation runs on the CPU even when you enable Intel GPU acceleration for speaker checks.
@@ -189,7 +189,7 @@ Ground Control picks Accurate on an NVIDIA GPU, an Apple M-series chip or an x86
 
 On a Pi 4, use Light. A one-second check averaged 94 ms with Light and 300 ms with Accurate. Accurate needs a check every 200 ms.
 
-On an Intel N100, you can speed up Accurate checks with the [CPU](installation.md#cpu) or [Intel GPU](installation.md#intel-gpu) settings. Isolation still takes about 2.55 seconds for a five-second command.
+On an Intel N100, you can speed up Accurate checks with the [CPU](installation.md#cpu) or [Intel GPU](installation.md#intel-gpu) settings. Isolation still takes about 1.91 seconds for a five-second command.
 
 ## Settings
 

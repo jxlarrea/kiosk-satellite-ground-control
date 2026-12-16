@@ -67,7 +67,7 @@ With the Wake Word Aligner, the command starts where the wake word ends. It work
 
 Trimming leaves other voices out between the user's words. Isolation uses the user's voiceprint to also remove other voices where they overlap the user's. Turn it on under **Settings > Voice Match > Isolation**. It needs the Accurate speaker model. To turn it off for one kiosk, use **Enable Isolation** in Kiosk Satellite.
 
-Isolation processes a whole turn after the user stops talking. For a five-second command, it took 59 to 120 ms on the NVIDIA GPUs we tested. See [Performance Benchmarks](#performance-benchmarks).
+Isolation processes a whole turn after the user stops talking. For a five-second command, it took 50 to 101 ms on the NVIDIA GPUs we tested. See [Performance Benchmarks](#performance-benchmarks).
 
 <video src="assets/videos/voice-match-isolation.mp4" controls width="100%"></video>
 
@@ -115,8 +115,8 @@ For a five-second command, the **End of command** row shows the processing delay
 | Recognition | 95 ms | 18 ms | 276 ms | 29 ms | 25 ms |
 | Trimming | 4 ms | <1 ms | 138 ms | 16 ms | 12 ms |
 | Wake Word Aligner | 50 ms | 15 ms | 15 ms | 4 ms | 10 ms |
-| Isolation | Needs Accurate | Needs Accurate | 2.55 s | 465 ms | 379 ms |
-| **End of command** | **4 ms** | **<1 ms** | **2.69 s** | **481 ms** | **392 ms** |
+| Isolation | Needs Accurate | Needs Accurate | 1.91 s | 349 ms | 284 ms |
+| **End of command** | **4 ms** | **<1 ms** | **2.05 s** | **365 ms** | **297 ms** |
 
 We used two inference threads on the Pi and N100 and four on the i9 and Mac. The Mac ran in Docker Desktop. On the Pi 4, the optimized ARM64 models cut processing time by 8.6% to 9.7% in three Light replays. A one-second Light check took 94 ms on average, down from 101 ms.
 
@@ -140,10 +140,10 @@ Recognition can involve several checks. OpenVINO runs only one-second Accurate c
 | Recognition | 20 ms | 12 ms | 12 ms |
 | Trimming | 10 ms | 6 ms | 6 ms |
 | Wake Word Aligner | 10 ms | <10 ms | 10 ms |
-| Isolation | 120 ms | 60 ms | 59 ms |
-| **End of command** | **130 ms** | **66 ms** | **65 ms** |
+| Isolation | 101 ms | 51 ms | 50 ms |
+| **End of command** | **111 ms** | **57 ms** | **56 ms** |
 
-The earlier RTX tests used CUDA 12. The GB10 used CUDA 13 with `KEEP_GPU_MEMORY=true`. Without it, Isolation took about 90 ms on the GB10. The Wake Word Aligner always runs on the CPU.
+The earlier RTX tests used CUDA 12. The GB10 used CUDA 13 with `KEEP_GPU_MEMORY=true`. Without it, Isolation took about 80 ms on the GB10. The Wake Word Aligner always runs on the CPU.
 
 On the GB10, keeping the speaker model's GPU buffers for longer windows saved 20% to 25% per Accurate check and 19% to 31% per Light check. Both builds used `KEEP_GPU_MEMORY=true`. The previous build already kept the one-second buffers.
 

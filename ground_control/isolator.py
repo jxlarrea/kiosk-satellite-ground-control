@@ -9,8 +9,9 @@ identified.
 
 The separator looks at a whole stretch of audio at once. Follow mode holds a
 turn's audio while the user talks and releases it cleaned when the turn ends.
-It is meant for an NVIDIA GPU: a 5 s command takes about 90 ms on a GB10 and
-about 0.6 s on four cores of an i9-13900H. A GPU of another make runs it
+It is meant for an NVIDIA GPU: a 5 s command takes 50 ms on a GB10 with
+``KEEP_GPU_MEMORY=true`` (about 80 ms without it) and about 0.35 s on four
+cores of an i9-13900H. A GPU of another make runs it
 through Vulkan in the Vulkan image (``vulkan``).
 
 Long turns run in overlapping windows, so memory stays bounded. Lengths are

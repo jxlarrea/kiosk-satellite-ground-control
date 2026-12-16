@@ -8,10 +8,10 @@ Every Voice Match and Vision Match feature runs on the Ground Control machine in
 
 | Machine | Default speaker model | Isolation for a five-second command | Vision Match look |
 | --- | --- | --- | --- |
-| NVIDIA GPU | Accurate | 59 ms on a GB10 with `KEEP_GPU_MEMORY=true`, 120 ms on an RTX 3050 | 17 to 34 ms |
-| x86 CPU with more than 4 cores | Accurate | 465 ms on an i9-13900H | 64 ms on an i9-13900H |
-| Mac with an Apple M-series chip | Accurate | 379 ms on an M5 Pro | 70 ms on an M5 Pro |
-| Intel N100 and other small x86 CPUs | Light | 2.55 s on an N100 with Accurate | 292 ms on an N100 |
+| NVIDIA GPU | Accurate | 50 ms on a GB10 with `KEEP_GPU_MEMORY=true`, 101 ms on an RTX 3050 | 17 to 34 ms |
+| x86 CPU with more than 4 cores | Accurate | 349 ms on an i9-13900H | 64 ms on an i9-13900H |
+| Mac with an Apple M-series chip | Accurate | 284 ms on an M5 Pro | 70 ms on an M5 Pro |
+| Intel N100 and other small x86 CPUs | Light | 1.91 s on an N100 with Accurate | 292 ms on an N100 |
 | Intel GPU with the OpenVINO image | As on the machine's CPU | As on the machine's CPU | 81 ms on an Intel N100, 25 ms on an Iris Xe |
 | AMD GPU with the Vulkan image | As on the machine's CPU | Depends on the GPU | Depends on the GPU. See [AMD GPU](#amd-gpu) |
 | Raspberry Pi 4, Home Assistant Green and other ARM boards | Light | Too slow | 671 ms on a Pi 4 |
@@ -127,7 +127,7 @@ If the GPU has memory to spare, set `KEEP_GPU_MEMORY=true`. On the GB10, this af
 | Feature | Extra GPU memory held between runs | Measured time |
 | --- | --- | --- |
 | Accurate speaker checks | 77 MiB for the 1.5-second and 4-second buffers | 6.39 ms and 10.66 ms per check, respectively |
-| Isolation | About 0.75 GB | 59 ms for a five-second command, down from about 90 ms |
+| Isolation | About 0.75 GB | 50 ms for a five-second command, down from about 80 ms |
 | Vision Match | About 0.25 GB | 17 ms per look with all features, down from 31 ms |
 
 On an RTX 4000, the same setting saved about 10 ms per command with Isolation and reduced a Vision Match look from 21 ms to 17 ms.
@@ -199,7 +199,7 @@ These are the times on an RTX 4000 through Vulkan, next to its i9-13900H on four
 | Model | GPU through Vulkan | CPU |
 | --- | --- | --- |
 | Accurate speaker model, a 1 second check | 7 ms | 15 ms |
-| Isolation, a five-second command | 120 ms | 465 ms |
+| Isolation, a five-second command | 120 ms | 349 ms |
 | Face Detection, Light and Accurate | 8 and 13 ms | 17 and 45 ms |
 | Hand Gestures, Light and Accurate | 5 and 26 ms | 22 and 290 ms |
 | Face Recognition, Light and Accurate | 3 and 14 ms | 6 and 30 ms |
@@ -230,7 +230,7 @@ It has not been tested on a Radeon card yet.
 
 ### Mac with Apple Silicon
 
-Use the CPU image in [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [OrbStack](https://orbstack.dev) on a Mac with an Apple M-series chip. All models run on the CPU. On a MacBook Pro with an M5 Pro and four inference threads in Docker Desktop, processing at the end of a five-second command took about 0.39 s with Isolation and 12 ms without it. A look with every Vision Match feature took 70 ms.
+Use the CPU image in [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [OrbStack](https://orbstack.dev) on a Mac with an Apple M-series chip. All models run on the CPU. On a MacBook Pro with an M5 Pro and four inference threads in Docker Desktop, processing at the end of a five-second command took about 0.30 s with Isolation and 12 ms without it. A look with every Vision Match feature took 70 ms.
 
 1. Install Docker Desktop or OrbStack.
 2. Start Ground Control with its port published:
