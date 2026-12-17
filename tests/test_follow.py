@@ -7,6 +7,8 @@ part of their enrollment.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -507,6 +509,35 @@ def test_a_single_low_check_inside_a_turn_does_not_drop_a_word(tmp_path, speaker
     assert f_edge._label(46, final=False) is None
     f_edge.n += 2 * FRAME
     assert f_edge._label(46, final=False) == "other"
+
+
+def test_quiet_background_or_borderline_chatter_does_not_hold_turn_open(tmp_path, vad):
+    """A background podcast 12+ dB quieter than the user's confirmed speech
+    needs ``_start_score`` to keep the turn open, and borderline checks barely
+    above ``other_threshold`` do not bridge a low dip between them."""
+    accurate = SPEAKER_MODELS["accurate"]
+    f = Follow(FollowConfig(), accurate, SimpleNamespace(embed=lambda a: np.ones(1, np.float32)),
+               vad, People(tmp_path, vad))
+    f._ref, f._ref_kind = np.ones(1, np.float32), "person"
+    f._speech = [True] * 120
+    f.in_turn, f.turns, f._turn_start = True, 1, 0
+    step = f._cadence
+    # Two strong user checks at -22 dB establish the foreground level.
+    c0, c1, c2, c3, c4 = 16 * FRAME, 16 * FRAME + step, 16 * FRAME + 2 * step, 16 * FRAME + 3 * step, 16 * FRAME + 4 * step
+    f._checks = [(c0, 0.65), (c1, 0.68), (c2, 0.30), (c3, 0.27), (c4, 0.30)]
+    f._check_dbs = {c0: -22.0, c1: -22.5, c2: -38.0, c3: -38.0, c4: -38.0}
+    f.n = 120 * FRAME
+    # Quiet background scoring 0.30 (< _start_score 0.395) counts as other, while
+    # quiet speech that still scores clearly like the user (>= 0.40) stays user.
+    assert f._label(c2 // FRAME, final=False) == "other"
+    f._checks[2] = (c2, 0.42)
+    assert f._label(c2 // FRAME, final=False) == "user"
+    # Even at the same loudness, 0.30 / 0.27 / 0.30 barely clears 0.29 and does not bridge c3.
+    f._check_dbs[c2] = f._check_dbs[c3] = f._check_dbs[c4] = -23.0
+    f._checks[2] = (c2, 0.30)
+    assert f._label(c3 // FRAME, final=False) == "other"
+    f._checks[4] = (c4, 0.36)
+    assert f._label(c3 // FRAME, final=False) == "user"
 
 
 class Counted:

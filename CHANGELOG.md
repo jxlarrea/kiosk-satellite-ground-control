@@ -5,6 +5,7 @@ All notable changes to Kiosk Satellite Ground Control are documented here.
 ## Unreleased
 
 ### Fixes
+- **Faster end of command when a quieter podcast or TV keeps playing.** After the user stops speaking, a quieter background voice scoring just over the **Other voice threshold** could keep the turn open for several extra seconds when single low checks bridged across borderline neighbors. Once at least two checks in the turn reach the recognition threshold, any check window 12 dB or more quieter than the user's speech now has to reach the follow-up start score to keep the turn open. Bridging a single low check also requires an adjacent check to clear the line by at least 0.05.
 - **Less TV speech after a command with Isolation.** When a loud background voice hovered near the **Other voice threshold** right after the user stopped speaking, single-dip bridging in Trimming could keep the turn open across several seconds of that voice. Even when Isolation silenced the first second or more after the command, a louder burst later in the turn could still bleed through and reach the assistant. After at least an end-of-speech pause of suppressed background audio, any remaining speech stretch that scores below the **Other voice threshold** against the user's voiceprint and verified turn checks is now muted after 0.3 seconds.
 
 ## v2026.12.12 - 2026-12-16

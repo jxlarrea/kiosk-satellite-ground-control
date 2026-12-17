@@ -454,6 +454,8 @@ class Follow:
         self._checks: list[tuple[int, float]] = []
         self._check_embs: dict[int, np.ndarray] = {}
         """Each check's embedding by the middle of its window, to compare with the session's voices."""
+        self._check_dbs: dict[int, float] = {}
+        """Each check window's RMS level in dBFS, so much quieter background chatter doesn't hold a turn open."""
         self._tentative = False
         """A possible turn that the kiosk hasn't been told about yet."""
         self._label_score = 0.0
@@ -779,6 +781,7 @@ class Follow:
             keep_from = self._base
             self._checks = [c for c in self._checks if c[0] >= keep_from - self._win]
             self._check_embs = {c: e for c, e in self._check_embs.items() if c >= keep_from - self._win}
+            self._check_dbs = {c: d for c, d in self._check_dbs.items() if c >= keep_from - self._win}
 
     # ── the end of the wake word ──────────────────────────────────────────
 
@@ -835,11 +838,14 @@ class Follow:
         if not frames or sum(frames) / len(frames) < self.cfg.check_speech_fraction:
             return
         self._next_check = end + self._cadence
-        emb = self.embedder.embed(self._audio(start, end))
+        window = self._audio(start, end)
+        level_db = float(10.0 * np.log10(float(np.mean(window ** 2)) + 1e-18))
+        emb = self.embedder.embed(window)
         if self._ref_kind == "household":
             scores = self._house_rows @ emb
             score = float(np.max(scores))
             self._checks.append((end - self._win // 2, score))
+            self._check_dbs[end - self._win // 2] = level_db
             self.timeline.append({"t": round(end / SR, 3), "kind": "check", "score": round(score, 3),
                                   "low": score < self.model.other_threshold, "turn": self.turns})
             self._household_embs[end - self._win // 2] = emb
@@ -857,6 +863,7 @@ class Follow:
             score += self.cfg.anchor_slack
         self._checks.append((end - self._win // 2, score))
         self._check_embs[end - self._win // 2] = emb
+        self._check_dbs[end - self._win // 2] = level_db
         self.timeline.append({"t": round(end / SR, 3), "kind": "check", "score": round(score, 3),
                               "low": score < self.model.other_threshold, "turn": self.turns})
 
@@ -924,7 +931,7 @@ class Follow:
                 return None
             start = self._start_line()
             self._label_score = score
-            line = start or self.model.other_threshold
+            line = start or self._in_turn_line(at)
             if score < line:
                 alone = self._alone_low(idx, line, f, final)
                 if alone is None:
@@ -962,6 +969,19 @@ class Follow:
         line = self._start_line() or self.model.other_threshold - 0.05
         return "user" if score >= line else "other"
 
+    def _in_turn_line(self, at: int) -> float:
+        """Threshold inside an active turn: rises to ``_start_score`` on speech
+        at least 12 dB quieter than the user's confirmed checks in this turn."""
+        base = self.model.other_threshold
+        if not self.in_turn or self._tentative or at not in self._check_dbs:
+            return base
+        strong_floor = max(self.model.threshold, self._start_score())
+        strong = sorted(self._check_dbs[c] for c, sc in self._checks
+                        if c >= self._turn_start - self._win // 2 and sc >= strong_floor and c in self._check_dbs)
+        if len(strong) >= 2 and strong[-2] - self._check_dbs[at] >= 12.0:
+            return self._start_score()
+        return base
+
     def _alone_low(self, idx: int, line: float, f: int, final: bool) -> bool | None:
         """Whether low check ``idx`` is a single dip inside a confirmed turn
         rather than two low checks in a row. None to wait for the next check."""
@@ -975,9 +995,13 @@ class Follow:
         next_near = idx + 1 < len(self._checks) and self._checks[idx + 1][0] - at <= step
         if (prev_near and self._checks[idx - 1][1] < line) or (next_near and self._checks[idx + 1][1] < line):
             return False
+        margin = line + 0.05
         if next_near:
-            return True
+            best = max(self._checks[idx + 1][1], self._checks[idx - 1][1]) if prev_near else self._checks[idx + 1][1]
+            return best >= margin
         if prev_near:
+            if self._checks[idx - 1][1] < margin:
+                return False
             r0, _ = self._run(f)
             return r0 * FRAME - self._heard_user_end <= int(self.cfg.tail_keep_s * SR)
         return False
