@@ -600,13 +600,20 @@ class GroundControl:
 
     def identify(self, audio: np.ndarray) -> dict[str, object]:
         """Who is speaking in a clip, outside a session."""
+        from .cohort import cohort_for
         from .people import speech_only
 
         speech = speech_only(self.vad, audio)
         ids, rows = self.people.voiceprints(self.model.key)
         if len(speech) < 16000 or not ids:
             return {"id": None, "name": None, "score": None, "by": None}
-        scores = rows @ self.active.embed(speech[-64000:])
+        emb = self.active.embed(speech[-64000:])
+        cohort = cohort_for(self.model.key)
+        if cohort is not None:
+            mu, sd = cohort.stats(rows)
+            scores, _ = cohort.calibrate(rows, mu, sd, emb, self.model.threshold)
+        else:
+            scores = rows @ emb
         i = int(np.argmax(scores))
         if scores[i] < self.model.threshold:
             return {"id": None, "name": None, "score": round(float(scores[i]), 3), "by": None}

@@ -64,9 +64,10 @@ function chart(record, total, color) {
       : p.kind === "identify" && p.room ? "Who is speaking, scored on the turn and the room around it"
       : p.kind === "identify" && p.wake_word ? "Who is speaking, scored on the wake word and the command"
       : p.kind === "check" && p.low ? "Not the user's voice" : POINT[p.kind] || "Check";
+    const rawNote = p.raw_score !== undefined && p.raw_score !== p.score ? ` (raw ${p.raw_score})` : "";
     return h("span", {
       class: `pt ${who ? "who" : ""}`,
-      title: `${label} at ${p.t} s: ${p.score}`,
+      title: `${label} at ${p.t} s: ${p.score}${rawNote}`,
       style: {
         left: `${(p.t / total) * 100}%`, bottom: `${Math.max(0, Math.min(1, p.score)) * 100}%`,
         background: p.kind === "check" && p.low ? "var(--error)" : who ? "var(--primary)" : color,
@@ -168,15 +169,21 @@ function steps(record) {
     if (e.type === "speaker" && e.name) {
       const both = (record.timeline || []).some((p) => p.kind === "identify" && p.wake_word && p.score === e.score);
       const isolated = (record.timeline || []).some((p) => p.kind === "identify" && p.isolated && p.score === e.score);
+      const calibrated = (record.timeline || []).find((p) => (p.kind === "anchor" || p.kind === "identify") && p.score === e.score && p.raw_score !== undefined && p.raw_score !== p.score);
+      const rawNote = calibrated ? ` Calibrated against the reference cohort from ${calibrated.raw_score}.` : "";
       out.push([`${e.name} recognized`, e.by === "only_person" ? "The only person enrolled. There was no voice to compare."
         : e.by === "conversation" ? "Recognized earlier in this conversation. Only their voice goes on."
-        : e.by === "face" ? `Score ${e.score} is under the threshold. ${e.name}'s face was recognized at the kiosk, so the voice was taken for them.`
-        : isolated ? `Score ${e.score} on the command after Isolation. With another voice over it, the command as the kiosk heard it was under the threshold.`
-        : both ? `Score ${e.score} from the wake word and the command together. The command alone was too short.` : `Score ${e.score}.`, e.t]);
+        : e.by === "face" ? `Score ${e.score} is under the threshold. ${e.name}'s face was recognized at the kiosk, so the voice was taken for them.${rawNote}`
+        : isolated ? `Score ${e.score} on the command after Isolation. With another voice over it, the command as the kiosk heard it was under the threshold.${rawNote}`
+        : both ? `Score ${e.score} from the wake word and the command together. The command alone was too short.${rawNote}` : `Score ${e.score}.${rawNote}`, e.t]);
     }
     if (e.type === "speaker" && !e.name && e.by === "answer") {
       out.push(["Short answer taken", `The answer was scored together with the room around it: ${e.score} against the closest of the people this kiosk answers. With no wake word, an answer this short needs ${e.line}. It is too short to say who is speaking.`, e.t]);
-    } else if (e.type === "speaker" && !e.name) out.push(["Unknown voice", `The best score of ${e.score} is under the threshold.`, e.t]);
+    } else if (e.type === "speaker" && !e.name) {
+      const calibrated = (record.timeline || []).find((p) => (p.kind === "anchor" || p.kind === "identify") && p.score === e.score && p.raw_score !== undefined && p.raw_score !== p.score);
+      const rawNote = calibrated ? ` (calibrated from ${calibrated.raw_score})` : "";
+      out.push(["Unknown voice", `The best score of ${e.score}${rawNote} is under the threshold.`, e.t]);
+    }
     if (e.type === "other_voice" && record.mode === "follow") {
       out.push(["Another voice left out", "It never reached the assistant.", e.t]);
     } else if (e.type === "other_voice") {
@@ -208,6 +215,9 @@ function steps(record) {
       const after = p.muted_after_s ? ` Muted ${p.muted_after_s} s of background audio after the last word.` : "";
       const ending = p.ending_retry ? " A second pass with less background audio preserved a clearer ending." : "";
       out.push(["Isolation", `Processed the command in ${p.ms} ms.${muted}${after}${ending}`, p.t]);
+    }
+    if (p.kind === "loudness") {
+      out.push(["Speech level", `Quiet speech was raised by +${num(p.gain_db)} dB (${num(p.from_db)} to ${num(p.to_db)} dBFS) while pauses stayed at their original level.`, p.t]);
     }
   }
   return out.sort((a, b) => a[2] - b[2]).map(([title, desc, t]) => h("div", { class: "row" },
@@ -365,7 +375,7 @@ async function spectrograms(rows, raw) {
       return analyze(r.place ? r.place(pcm(buf)) : pcm(buf));
     }).catch(() => null)));
   const heard = levels[rows.findIndex((r) => r.path.endsWith("/audio/raw"))];
-  const top = heard ? heard.max : Math.max(...levels.filter(Boolean).map((l) => l.max));
+  const top = Math.max(heard ? heard.max : -Infinity, ...levels.filter(Boolean).map((l) => l.max));
   rows.forEach((r, i) => {
     if (!levels[i] || !Number.isFinite(top)) return;
     draw(r.canvas, levels[i], top);

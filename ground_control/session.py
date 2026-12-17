@@ -29,6 +29,7 @@ from typing import Any, Literal
 import numpy as np
 
 from . import SAMPLE_RATE
+from .cohort import CohortScorer, cohort_for
 from .engine import Embedder
 from .models import SpeakerModel
 from .people import People
@@ -118,6 +119,11 @@ class Session:
         self.people = people
         self._vad = vad.stream()
         self._ids, self._rows = people.voiceprints(model.key)
+        self._cohort: CohortScorer | None = cohort_for(model.key)
+        self._row_mu, self._row_sd = (
+            self._cohort.stats(self._rows) if self._cohort is not None and len(self._ids)
+            else (np.zeros(0, dtype=np.float32), np.ones(0, dtype=np.float32))
+        )
         everyone = people.all()
         self._only = everyone[0] if len(everyone) == 1 and not people.has_voice(everyone[0].id) else None
         self._buf = np.zeros(int(cfg.max_s * SR) + SR, dtype=np.float32)
@@ -251,12 +257,20 @@ class Session:
             return
         t.next_identify = speech_s + cfg.identify_every_s
         emb = self.embedder.embed(self._speech_audio(4.0))
-        scores = self._rows @ emb
+        if self._cohort is not None and len(self._ids):
+            scores, raw_scores = self._cohort.calibrate(
+                self._rows, self._row_mu, self._row_sd, emb, self.model.threshold
+            )
+        else:
+            scores = self._rows @ emb
+            raw_scores = scores
         order = np.argsort(-scores)
         t.best = [(self._ids[i], float(scores[i])) for i in order[:2]]
         best_id, best_score = t.best[0]
+        raw_s = round(float(raw_scores[order[0]]), 3)
         self.timeline.append({"t": round(end / SR, 3), "kind": "identify", "score": round(best_score, 3),
-                              "id": best_id, "turn": self.turns})
+                              "id": best_id, "turn": self.turns,
+                              **({"raw_score": raw_s} if raw_s != round(best_score, 3) else {})})
         if best_score >= self.model.threshold:
             t.identify_embedding = emb
             t.speaker_row = self._rows[order[0]]

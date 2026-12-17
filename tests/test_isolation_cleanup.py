@@ -13,6 +13,7 @@ from ground_control.isolation_cleanup import (
     delayed_speech,
     mute_background,
     mute_trailing,
+    normalize_loudness,
     trailing_background,
 )
 from ground_control.models import SPEAKER_MODELS
@@ -277,3 +278,38 @@ def test_short_first_turn_passthrough_retries_with_best_wake_slice(tmp_path, vad
         assert np.allclose(result[-SR // 4:], 0.1 * retry_supp_gain)
     else:
         assert np.allclose(result[-SR // 4:], 0.1)
+
+
+def test_normalize_loudness_boosts_quiet_speech_without_touching_pauses_or_loud_turns(tmp_path, vad):
+    # 0.6 s of quiet room (-72 dBFS), 0.8 s of far-field speech (-34 dBFS), 0.6 s of quiet room.
+    quiet_turn = np.full(2 * SR, 0.00025, np.float32)
+    quiet_turn[int(0.6 * SR):int(1.4 * SR)] = 0.02
+    boosted, gain_db, from_db, to_db = normalize_loudness(quiet_turn)
+    assert gain_db == pytest.approx(12.0, abs=0.1)
+    assert to_db == pytest.approx(from_db + gain_db, abs=0.1)
+    assert float(np.max(np.abs(boosted))) <= 0.842
+    # Speech middle gets boosted by ~4x (+12 dB) while quiet edges stay unboosted.
+    assert float(np.mean(np.abs(boosted[int(0.8 * SR):int(1.2 * SR)]))) == pytest.approx(0.02 * (10 ** (12.0 / 20.0)), rel=0.05)
+    assert float(np.mean(np.abs(boosted[:int(0.3 * SR)]))) == pytest.approx(0.00025, rel=0.05)
+
+    # Normal-level speech (-20 dBFS) is left untouched.
+    normal_turn = np.full(SR, 0.1, np.float32)
+    same, zero_gain, _, _ = normalize_loudness(normal_turn)
+    assert zero_gain == 0.0 and np.array_equal(same, normal_turn)
+
+    # Follow._send_held records a loudness step on the Session timeline when gain is applied.
+    f = Follow(FollowConfig(isolation_quiet_lead_s=0), SPEAKER_MODELS["accurate"],
+               SimpleNamespace(), vad, People(tmp_path, vad),
+               isolator=SimpleNamespace(clean=lambda audio, ref: quiet_turn.copy()))
+    f._ref = np.ones(1, np.float32)
+    f._buf, f.n = quiet_turn, len(quiet_turn)
+    f._identified = True
+    f.turns = 1
+    f.speaker = {"id": "known", "by": "voice"}
+    f._held = [(0, len(quiet_turn))]
+    events = []
+    assert f._send_held(events)
+    loud_steps = [p for p in f.timeline if p["kind"] == "loudness"]
+    assert len(loud_steps) == 1
+    assert loud_steps[0]["gain_db"] == pytest.approx(12.0, abs=0.2)
+    assert loud_steps[0]["to_db"] > loud_steps[0]["from_db"]

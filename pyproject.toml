@@ -27,7 +27,7 @@ ground-control = "ground_control.__main__:main"
 include = ["ground_control*"]
 
 [tool.setuptools.package-data]
-ground_control = ["web/*", "web/**/*"]
+ground_control = ["data/*", "web/*", "web/**/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

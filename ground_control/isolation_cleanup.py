@@ -129,3 +129,50 @@ def mute_trailing(isolated: np.ndarray, gap_start: int) -> np.ndarray:
         out[stop:stop + fade] *= np.linspace(1, 0, fade, dtype=np.float32)
     out[stop + fade:] = 0
     return out
+
+
+LOUD_FRAME = SR // 50  # 20 ms
+
+
+def normalize_loudness(
+    audio: np.ndarray,
+    target_db: float = -18.0,
+    max_gain_db: float = 12.0,
+    min_boost_db: float = 2.0,
+    quiet_below_db: float = -25.0,
+) -> tuple[np.ndarray, float, float, float]:
+    """Raise genuinely quiet speech toward ``target_db`` while leaving pauses alone.
+
+    Returns ``(output, gain_db, from_db, to_db)``. Normal or already-loud
+    turns return ``gain_db == 0.0`` and the input array untouched. Gain is
+    capped strictly below -1.5 dBFS against the true sample peak so no sample
+    clips or distorts.
+    """
+    n_frames = len(audio) // LOUD_FRAME
+    if n_frames < 12 or max_gain_db <= 0:
+        return audio, 0.0, 0.0, 0.0
+    frames = audio[:n_frames * LOUD_FRAME].reshape(n_frames, LOUD_FRAME)
+    lvl = 10.0 * np.log10(np.mean(frames.astype(np.float64) ** 2, axis=1) + 1e-12)
+    p95 = float(np.percentile(lvl, 95))
+    if p95 < -52.0 or p95 >= quiet_below_db:
+        return audio, 0.0, p95, p95
+    if int(np.count_nonzero(lvl >= max(p95 - 15.0, -52.0))) < 6:
+        return audio, 0.0, p95, p95
+    peak = float(np.max(np.abs(audio)))
+    if peak < 1e-6 or peak >= 0.50:
+        return audio, 0.0, p95, p95
+
+    headroom_db = 20.0 * np.log10(0.841 / peak)
+    gain_db = min(max_gain_db, target_db - p95, max(0.0, headroom_db))
+    if gain_db < min_boost_db:
+        return audio, 0.0, p95, p95
+
+    g = float(10.0 ** (gain_db / 20.0))
+    mask = (lvl >= max(p95 - 22.0, -52.0)).astype(np.float32)
+    dilated = np.convolve(mask, np.ones(9, dtype=np.float32), mode="same") > 0
+    env_f = np.where(dilated, g, 1.0).astype(np.float32)
+    env_f = np.convolve(np.pad(env_f, (2, 2), mode="edge"), np.ones(5, dtype=np.float32) / 5.0, mode="valid")
+    centers = (np.arange(n_frames, dtype=np.float32) + 0.5) * LOUD_FRAME
+    env = np.interp(np.arange(len(audio), dtype=np.float32), centers, env_f).astype(np.float32)
+    out = (audio.astype(np.float32) * env).astype(np.float32)
+    return out, gain_db, p95, p95 + gain_db

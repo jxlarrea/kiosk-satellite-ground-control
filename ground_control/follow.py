@@ -51,6 +51,7 @@ import numpy as np
 
 from . import SAMPLE_RATE
 from .aligner import stream_start
+from .cohort import CohortScorer, cohort_for
 from .engine import QUANTUM, Embedder
 from .isolation_cleanup import (
     FRAME as CLEAN_FRAME,
@@ -60,6 +61,7 @@ from .isolation_cleanup import (
     delayed_speech,
     mute_background,
     mute_trailing,
+    normalize_loudness,
     trailing_background,
 )
 from .isolator import QUANTUM as ISOLATOR_QUANTUM
@@ -399,6 +401,12 @@ class FollowConfig:
     """Where the line for a voice the face confirms sits, between the
     other-voice line and the recognition threshold, as for a short answer
     (``answer_line_share``): 0.32 with the Accurate model."""
+    loudness_target_db: float = -18.0
+    """Target 95th-percentile speech level in dBFS for quiet held turns."""
+    loudness_max_gain_db: float = 12.0
+    """Maximum speech boost in dB for quiet held turns. 0 turns it off."""
+    cohort_calibration: bool = True
+    """Calibrate person identification scores against the reference cohort."""
 
 
 def _unit(v: np.ndarray) -> np.ndarray:
@@ -434,6 +442,11 @@ class Follow:
         self._vad_model = vad
         self._vad = vad.stream()
         self._ids, self._rows = people.voiceprints(model.key)
+        self._cohort: CohortScorer | None = cohort_for(model.key) if cfg.cohort_calibration else None
+        self._row_mu, self._row_sd = (
+            self._cohort.stats(self._rows) if self._cohort is not None and len(self._ids)
+            else (np.zeros(0, dtype=np.float32), np.ones(0, dtype=np.float32))
+        )
         # The voices this device answers. Everyone is still identified, so a
         # session shows who was turned away.
         allowed = [i for i, pid in enumerate(self._ids) if self._allowed(pid)]
@@ -606,10 +619,12 @@ class Follow:
         self._anchor_emb = emb
         self._ref, self._ref_kind = emb, "anchor"
         if len(self._ids):
-            scores = self._rows @ emb
+            scores, raw_scores = self._person_scores(emb, allow_boost=len(self._anchor_speech) >= int(1.25 * SR))
             best = int(np.argmax(scores))
             score = float(scores[best])
-            self.timeline.append({"t": 0.0, "kind": "anchor", "score": round(score, 3), "id": self._ids[best]})
+            raw_s = round(float(raw_scores[best]), 3)
+            self.timeline.append({"t": 0.0, "kind": "anchor", "score": round(score, 3), "id": self._ids[best],
+                                  **({"raw_score": raw_s} if raw_s != round(score, 3) else {})})
             by = self._named_by(scores, best, "wake_word")
             if by:
                 self._ref, self._ref_kind = self._rows[best], "person"
@@ -618,7 +633,7 @@ class Follow:
                 if not self._allowed(self._ids[best]):
                     self._reject(self._pending_events, 0, score)
             elif self._strict:
-                self._follow_likely(scores, emb)
+                self._follow_likely(raw_scores, emb)
 
     def _follow_likely(self, scores: np.ndarray, emb: np.ndarray) -> None:
         """A device that answers only enrolled or chosen people, and a wake
@@ -1518,6 +1533,16 @@ class Follow:
                 self._leave_out(held)
                 return False
         cleaned = self._after_wake_word(np.concatenate([span[a - start:b - start] for a, b in held]), start, events)
+        if self.cfg.loudness_max_gain_db > 0:
+            cleaned, gain_db, from_db, to_db = normalize_loudness(
+                cleaned, self.cfg.loudness_target_db, self.cfg.loudness_max_gain_db
+            )
+            if gain_db > 0:
+                self.timeline.append({
+                    "t": round(end / SR, 3), "kind": "loudness",
+                    "gain_db": round(gain_db, 1), "from_db": round(from_db, 1),
+                    "to_db": round(to_db, 1), "turn": self.turns,
+                })
         # In pieces no bigger than the stream's own, so a whole turn doesn't
         # reach Home Assistant as one message.
         for i in range(0, len(cleaned), MAX_AUDIO_EVENT):
@@ -1928,6 +1953,14 @@ class Follow:
         too short on its own to tell who said it."""
         return np.concatenate([self._anchor_speech, self._user_audio(last_s)])[-int(last_s * SR):]
 
+    def _person_scores(self, emb: np.ndarray, *, allow_boost: bool = True) -> tuple[np.ndarray, np.ndarray]:
+        if self._cohort is None or not len(self._ids):
+            raw = self._rows @ emb
+            return raw, raw
+        return self._cohort.calibrate(
+            self._rows, self._row_mu, self._row_sd, emb, self.model.threshold, allow_boost=allow_boost
+        )
+
     def _maybe_identify(self, events: list[dict[str, Any]], at: int) -> None:
         if self._identified or not len(self._ids):
             return
@@ -1937,11 +1970,13 @@ class Follow:
             return
         self._identify_at = speech_s + 0.25
         emb = self.embedder.embed(self._user_audio())
-        scores = self._rows @ emb
+        scores, raw_scores = self._person_scores(emb)
         best = int(np.argmax(scores))
         score = float(scores[best])
+        raw_s = round(float(raw_scores[best]), 3)
         self.timeline.append({"t": round(at / SR, 3), "kind": "identify", "score": round(score, 3),
-                              "id": self._ids[best], "turn": self.turns})
+                              "id": self._ids[best], "turn": self.turns,
+                              **({"raw_score": raw_s} if raw_s != round(score, 3) else {})})
         by = self._named_by(scores, best)
         if by:
             self._identified = True
@@ -1988,12 +2023,14 @@ class Follow:
                 self._set_speaker(None, None, None, events, at)
                 self._reject(events, at, None)
             return
-        scores = self._rows @ self.embedder.embed(audio)
+        scores, raw_scores = self._person_scores(self.embedder.embed(audio))
         best = int(np.argmax(scores))
         score = float(scores[best])
+        raw_s = round(float(raw_scores[best]), 3)
         self.timeline.append({"t": round(at / SR, 3), "kind": "identify", "score": round(score, 3),
                               "id": self._ids[best], "turn": self.turns,
-                              **({"wake_word": True} if heard_s < self.cfg.identify_after_s else {})})
+                              **({"wake_word": True} if heard_s < self.cfg.identify_after_s else {}),
+                              **({"raw_score": raw_s} if raw_s != round(score, 3) else {})})
         by = self._named_by(scores, best)
         if by:
             self._identified = True
@@ -2054,12 +2091,14 @@ class Follow:
             self._identified = True
             score = None
             if len(self._ids):
-                scores = self._rows @ emb
+                scores, raw_scores = self._person_scores(emb)
                 best = int(np.argmax(scores))
                 score = float(scores[best])
+                raw_s = round(float(raw_scores[best]), 3)
                 self.timeline.append({"t": round(self._last_user_end / SR, 3), "kind": "identify",
                                       "score": round(score, 3), "id": self._ids[best], "turn": self.turns,
-                                      **({"wake_word": True} if with_wake_word else {})})
+                                      **({"wake_word": True} if with_wake_word else {}),
+                                      **({"raw_score": raw_s} if raw_s != round(score, 3) else {})})
                 by = self._named_by(scores, best)
                 if by:
                     self._ref, self._ref_kind = self._rows[best], "person"
@@ -2122,7 +2161,7 @@ class Follow:
         speech_s = sum(b - a for a, b in self._user_speech) / SR
         if not len(self._ids) or speech_s < self.cfg.min_answer_s:
             return False
-        scores = self._rows @ self.embedder.embed(self._answer_audio())
+        scores, raw_scores = self._person_scores(self.embedder.embed(self._answer_audio()))
         at = self._last_user_end
         best = int(np.argmax(scores))
         by = self._named_by(scores, best)
@@ -2130,12 +2169,14 @@ class Follow:
         allowed = [i for i, pid in enumerate(self._ids) if self._allowed(pid)]
         line = self.answer_line(speech_s) if self._strict and self._takes_answers and allowed else None
         if not named and line is not None:
-            best = max(allowed, key=lambda i: float(scores[i]))
-        score = float(scores[best])
+            best = max(allowed, key=lambda i: float(raw_scores[i]))
+        score = float(scores[best] if named else raw_scores[best])
+        raw_s = round(float(raw_scores[best]), 3)
         self.timeline.append({"t": round(at / SR, 3), "kind": "identify", "score": round(score, 3),
                               "id": self._ids[best], "turn": self.turns, "room": True,
                               **({"answer": True, "line": round(line, 3), "speech_s": round(speech_s, 2)}
-                                 if line is not None else {})})
+                                 if line is not None else {}),
+                              **({"raw_score": raw_s} if named and raw_s != round(score, 3) else {})})
         if named:
             self._identified = True
             self._ref, self._ref_kind = self._rows[best], "person"
@@ -2197,10 +2238,12 @@ class Follow:
         la, lb = self._loudest(around, ctx, start, end)
         n = min(len(around), max(int(self.cfg.answer_window_s * SR), -(-(lb - la) // QUANTUM) * QUANTUM))
         lo = max(0, min((la + lb) // 2 - n // 2 - ctx, len(around) - n))
-        scores = self._rows @ self.embedder.embed(around[lo:lo + n])
+        scores, raw_scores = self._person_scores(self.embedder.embed(around[lo:lo + n]))
         best = int(np.argmax(scores))
         score = float(scores[best])
-        self.timeline.append({**step, "id": self._ids[best], "score": round(score, 3)})
+        raw_s = round(float(raw_scores[best]), 3)
+        self.timeline.append({**step, "id": self._ids[best], "score": round(score, 3),
+                              **({"raw_score": raw_s} if raw_s != round(score, 3) else {})})
         by = self._named_by(scores, best) if best == self._likely else None
         if not by:
             return False
