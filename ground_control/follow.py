@@ -1532,10 +1532,11 @@ class Follow:
                 self.left_out += 1
                 self._leave_out(held)
                 return False
+        raw_held = np.concatenate([self._audio(a, b) for a, b in held])
         cleaned = self._after_wake_word(np.concatenate([span[a - start:b - start] for a, b in held]), start, events)
         if self.cfg.loudness_max_gain_db > 0:
             cleaned, gain_db, from_db, to_db = normalize_loudness(
-                cleaned, self.cfg.loudness_target_db, self.cfg.loudness_max_gain_db
+                cleaned, self.cfg.loudness_target_db, self.cfg.loudness_max_gain_db, raw_audio=raw_held
             )
             if gain_db > 0:
                 self.timeline.append({

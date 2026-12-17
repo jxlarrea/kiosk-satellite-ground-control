@@ -292,10 +292,17 @@ def test_normalize_loudness_boosts_quiet_speech_without_touching_pauses_or_loud_
     assert float(np.mean(np.abs(boosted[int(0.8 * SR):int(1.2 * SR)]))) == pytest.approx(0.02 * (10 ** (12.0 / 20.0)), rel=0.05)
     assert float(np.mean(np.abs(boosted[:int(0.3 * SR)]))) == pytest.approx(0.00025, rel=0.05)
 
-    # Normal-level speech (-20 dBFS) is left untouched.
+    # Normal-level speech (-20 dBFS) is left untouched, as is speech that started loud at the mic.
     normal_turn = np.full(SR, 0.1, np.float32)
     same, zero_gain, _, _ = normalize_loudness(normal_turn)
     assert zero_gain == 0.0 and np.array_equal(same, normal_turn)
+    attenuated = normal_turn * 0.5  # -26 dBFS output from a -20 dBFS raw input
+    same_att, att_gain, _, _ = normalize_loudness(attenuated, raw_audio=normal_turn)
+    assert att_gain == 0.0 and np.array_equal(same_att, attenuated)
+    # Moderately quiet bedroom speech (-22 dBFS at both mic and output) gets raised to -18 dBFS.
+    bedroom_turn = np.full(SR, 0.079, np.float32)
+    _, bed_gain, _, bed_to = normalize_loudness(bedroom_turn, raw_audio=bedroom_turn)
+    assert bed_gain == pytest.approx(4.0, abs=0.2) and bed_to == pytest.approx(-18.0, abs=0.2)
 
     # Follow._send_held records a loudness step on the Session timeline when gain is applied.
     f = Follow(FollowConfig(isolation_quiet_lead_s=0), SPEAKER_MODELS["accurate"],

@@ -5,7 +5,7 @@ All notable changes to Kiosk Satellite Ground Control are documented here.
 ## Unreleased
 
 ### Improvements
-- **Speech loudness normalization on quiet turns.** Far-field commands spoken across a room often reach the assistant at -30 to -42 dBFS, where speech-to-text models drop short words and mishear consonants. Held turns with quiet speech (95th-percentile level under -25 dBFS and sample peak under -6 dBFS) now raise active speech up to -18 dBFS (capped at +12 dB and -1.5 dBFS sample peak) while leaving pauses at their original level. When applied, the Session page lists a **Speech level** step with the gain and before/after levels.
+- **Speech loudness normalization on quiet turns.** Far-field commands spoken across a room often reach the assistant at -30 to -42 dBFS, where speech-to-text models drop short words and mishear consonants. Held turns with quiet speech (95th-percentile level under -21 dBFS and sample peak under -6 dBFS) now raise active speech up to -18 dBFS (capped at +12 dB and -1.5 dBFS sample peak) while leaving pauses at their original level. When applied, the Session page lists a **Speech level** step with the gain and before/after levels.
 - **Cohort score calibration for speaker identification.** Raw cosine similarity drops on far-field speech and heavy echo cancellation while clean broadcast voices score higher across the board. Person identification now calibrates scores against a bundled 256-speaker reference cohort with a raw-cosine floor and household margin check, rescuing borderline far-field household commands while pushing studio TV voices down. When calibration adjusts a score, the Session page shows both the calibrated and raw scores.
 
 ### Fixes

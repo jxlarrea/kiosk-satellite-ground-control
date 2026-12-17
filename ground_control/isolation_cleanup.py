@@ -134,28 +134,44 @@ def mute_trailing(isolated: np.ndarray, gap_start: int) -> np.ndarray:
 LOUD_FRAME = SR // 50  # 20 ms
 
 
+def _speech_p95(audio: np.ndarray) -> tuple[np.ndarray, float] | None:
+    n_frames = len(audio) // LOUD_FRAME
+    if n_frames < 12:
+        return None
+    frames = audio[:n_frames * LOUD_FRAME].reshape(n_frames, LOUD_FRAME)
+    lvl = 10.0 * np.log10(np.mean(frames.astype(np.float64) ** 2, axis=1) + 1e-12)
+    return lvl, float(np.percentile(lvl, 95))
+
+
 def normalize_loudness(
     audio: np.ndarray,
     target_db: float = -18.0,
     max_gain_db: float = 12.0,
     min_boost_db: float = 2.0,
-    quiet_below_db: float = -25.0,
+    quiet_below_db: float = -21.0,
+    raw_audio: np.ndarray | None = None,
 ) -> tuple[np.ndarray, float, float, float]:
     """Raise genuinely quiet speech toward ``target_db`` while leaving pauses alone.
 
     Returns ``(output, gain_db, from_db, to_db)``. Normal or already-loud
-    turns return ``gain_db == 0.0`` and the input array untouched. Gain is
-    capped strictly below -1.5 dBFS against the true sample peak so no sample
-    clips or distorts.
+    turns return ``gain_db == 0.0`` and the input array untouched. When
+    ``raw_audio`` is given, the microphone signal itself must also be below
+    ``quiet_below_db`` so turns that started loud at the mic are left alone.
+    Gain is capped strictly below -1.5 dBFS against the true sample peak so no
+    sample clips or distorts.
     """
-    n_frames = len(audio) // LOUD_FRAME
-    if n_frames < 12 or max_gain_db <= 0:
+    if max_gain_db <= 0:
         return audio, 0.0, 0.0, 0.0
-    frames = audio[:n_frames * LOUD_FRAME].reshape(n_frames, LOUD_FRAME)
-    lvl = 10.0 * np.log10(np.mean(frames.astype(np.float64) ** 2, axis=1) + 1e-12)
-    p95 = float(np.percentile(lvl, 95))
+    measured = _speech_p95(audio)
+    if measured is None:
+        return audio, 0.0, 0.0, 0.0
+    lvl, p95 = measured
     if p95 < -52.0 or p95 >= quiet_below_db:
         return audio, 0.0, p95, p95
+    if raw_audio is not None:
+        raw_measured = _speech_p95(raw_audio)
+        if raw_measured is not None and raw_measured[1] >= quiet_below_db:
+            return audio, 0.0, p95, p95
     if int(np.count_nonzero(lvl >= max(p95 - 15.0, -52.0))) < 6:
         return audio, 0.0, p95, p95
     peak = float(np.max(np.abs(audio)))
@@ -167,6 +183,7 @@ def normalize_loudness(
     if gain_db < min_boost_db:
         return audio, 0.0, p95, p95
 
+    n_frames = len(lvl)
     g = float(10.0 ** (gain_db / 20.0))
     mask = (lvl >= max(p95 - 22.0, -52.0)).astype(np.float32)
     dilated = np.convolve(mask, np.ones(9, dtype=np.float32), mode="same") > 0
