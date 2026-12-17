@@ -217,7 +217,9 @@ function steps(record) {
       out.push(["Isolation", `Processed the command in ${p.ms} ms.${muted}${after}${ending}`, p.t]);
     }
     if (p.kind === "loudness") {
-      out.push(["Speech level", `Quiet speech was raised by +${num(p.gain_db)} dB (${num(p.from_db)} to ${num(p.to_db)} dBFS) while pauses stayed at their original level.`, p.t]);
+      out.push(["Speech level", p.gain_db > 0
+        ? `Quiet speech was raised by +${num(p.gain_db)} dB (${num(p.from_db)} to ${num(p.to_db)} dBFS) while pauses stayed at their original level.`
+        : `Speech was already at ${num(p.from_db)} dBFS${p.peak_db !== undefined ? ` (peak ${num(p.peak_db)} dBFS)` : ""}, so no boost was needed.`, p.t]);
     }
   }
   return out.sort((a, b) => a[2] - b[2]).map(([title, desc, t]) => h("div", { class: "row" },

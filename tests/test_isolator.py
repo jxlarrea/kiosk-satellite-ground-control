@@ -44,7 +44,7 @@ def test_a_turn_goes_out_cleaned_when_it_ends(household, speakers, voice, vad, e
     s = (Script().add("quiet", silence(0.3)).add("user", user[2 * SR:5 * SR]).add("tv", tv[:2 * SR])
          .add("user", user[6 * SR:8 * SR]).add("quiet", silence(1.5)))
     iso = Halves()
-    f = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)], isolator=iso)
+    f = Follow(FollowConfig(loudness_max_gain_db=0), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)], isolator=iso)
     events = []
     for c in chunks(s.audio):
         events += f.feed(c)
@@ -94,7 +94,7 @@ def test_a_turn_isolation_returns_as_near_silence_goes_on_as_it_was(household, s
     user, tv = held_out(speakers[0]), voice[speakers[2]]["test"]
     s = (Script().add("quiet", silence(0.3)).add("user", user[2 * SR:5 * SR]).add("tv", tv[:2 * SR])
          .add("user", user[6 * SR:8 * SR]).add("quiet", silence(1.5)))
-    f = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)], isolator=Absent({1, 2}))
+    f = Follow(FollowConfig(loudness_max_gain_db=0), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)], isolator=Absent({1, 2}))
     events = []
     for c in chunks(s.audio):
         events += f.feed(c)
@@ -659,7 +659,7 @@ def test_isolation_gets_whole_half_seconds_with_no_silence_added(household, spea
 
     def session(**cfg):
         iso = Halves()
-        f = Follow(FollowConfig(**cfg), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)], isolator=iso)
+        f = Follow(FollowConfig(loudness_max_gain_db=0, **cfg), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)], isolator=iso)
         events = [e for c in chunks(s.audio) for e in f.feed(c)] + f.finish()
         return iso, f, events
 
@@ -1011,7 +1011,7 @@ def test_channel_shifted_voiceprint_retries_with_in_session_voice(household, spe
     iso = NeedsAdapted()
     s = (Script().add("quiet", silence(0.3)).add("user", user[2 * SR:int(4.2 * SR)])
          .add("tv", tv[:int(1.8 * SR)]).add("quiet", silence(1.2)))
-    f = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=user[:int(1.4 * SR)], isolator=iso)
+    f = Follow(FollowConfig(loudness_max_gain_db=0), ACCURATE, embedder, vad, people, anchor=user[:int(1.4 * SR)], isolator=iso)
     events = [e for c in chunks(s.audio) for e in f.feed(c)] + f.finish()
     steps = [p for p in f.timeline if p["kind"] == "isolated"]
     assert len(iso.vps) == 2 and steps[0].get("again") is True

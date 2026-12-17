@@ -16,15 +16,16 @@ const TABS = [
   ["#/logs", "Logs", "logs"],
 ];
 
+const V = "?v=20261217a";
 const PAGES = {
-  overview: () => import("./pages/overview.js"),
-  people: () => import("./pages/people.js"),
-  enroll: () => import("./pages/enroll.js"),
-  sessions: () => import("./pages/sessions.js"),
-  session: () => import("./pages/session.js"),
-  settings: () => import("./pages/settings.js"),
-  kiosks: () => import("./pages/kiosks.js"),
-  logs: () => import("./pages/logs.js"),
+  overview: () => import(`./pages/overview.js${V}`),
+  people: () => import(`./pages/people.js${V}`),
+  enroll: () => import(`./pages/enroll.js${V}`),
+  sessions: () => import(`./pages/sessions.js${V}`),
+  session: () => import(`./pages/session.js${V}`),
+  settings: () => import(`./pages/settings.js${V}`),
+  kiosks: () => import(`./pages/kiosks.js${V}`),
+  logs: () => import(`./pages/logs.js${V}`),
 };
 
 let cleanup = null;

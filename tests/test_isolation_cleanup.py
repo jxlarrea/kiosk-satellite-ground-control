@@ -104,7 +104,8 @@ def test_shorter_context_only_after_identification_and_only_for_the_first_turn(t
         assert calls == [3 * SR, 2 * SR]
         assert np.all(result[:2 * SR - PRE_ROLL] == 0)
         assert np.array_equal(result[2 * SR:2 * SR + 10 * FRAME], clean[2 * SR:2 * SR + 10 * FRAME])
-        assert bool(f.timeline[-1].get("ending_retry")) == (not failed)
+        iso_step = next(p for p in reversed(f.timeline) if p["kind"] == "isolated")
+        assert bool(iso_step.get("ending_retry")) == (not failed)
         assert result[2 * SR + 11 * FRAME] == pytest.approx(0.0001 if failed else 0.007)
 
 
@@ -223,12 +224,13 @@ def test_follow_mutes_leaked_tv_after_command_but_keeps_user_continuation(tmp_pa
     result = np.concatenate([e["audio"] for e in events])
     stop = 16 * FRAME + PRE_ROLL
     assert np.array_equal(result[:stop], clean[:stop])
+    iso_step = next(p for p in reversed(f.timeline) if p["kind"] == "isolated")
     if should_mute:
         assert np.all(result[stop + SR // 100:] == 0)
-        assert f.timeline[-1]["muted_after_s"] == pytest.approx((len(raw) - stop) / SR, abs=1e-3)
+        assert iso_step["muted_after_s"] == pytest.approx((len(raw) - stop) / SR, abs=1e-3)
     else:
         assert np.array_equal(result, clean)
-        assert "muted_after_s" not in f.timeline[-1]
+        assert "muted_after_s" not in iso_step
 
 
 @pytest.mark.parametrize(("retry_supp_gain", "expect_retry_used"), [(0.05, True), (0.9, False)])
@@ -273,7 +275,8 @@ def test_short_first_turn_passthrough_retries_with_best_wake_slice(tmp_path, vad
     # Retry used 1.25 s primer + 0.75 s gap + 4.0 s raw = 6.0 s.
     assert calls[1] == 6 * SR
     result = np.concatenate([e["audio"] for e in events])
-    assert bool(f.timeline[-1].get("again")) == expect_retry_used
+    iso_step = next(p for p in reversed(f.timeline) if p["kind"] == "isolated")
+    assert bool(iso_step.get("again")) == expect_retry_used
     if expect_retry_used:
         assert np.allclose(result[-SR // 4:], 0.1 * retry_supp_gain)
     else:
@@ -284,24 +287,22 @@ def test_normalize_loudness_boosts_quiet_speech_without_touching_pauses_or_loud_
     # 0.6 s of quiet room (-72 dBFS), 0.8 s of far-field speech (-34 dBFS), 0.6 s of quiet room.
     quiet_turn = np.full(2 * SR, 0.00025, np.float32)
     quiet_turn[int(0.6 * SR):int(1.4 * SR)] = 0.02
-    boosted, gain_db, from_db, to_db = normalize_loudness(quiet_turn)
+    boosted, gain_db, from_db, to_db, peak_db = normalize_loudness(quiet_turn)
     assert gain_db == pytest.approx(12.0, abs=0.1)
     assert to_db == pytest.approx(from_db + gain_db, abs=0.1)
-    assert float(np.max(np.abs(boosted))) <= 0.842
+    assert peak_db is not None and float(np.max(np.abs(boosted))) <= 0.842
     # Speech middle gets boosted by ~4x (+12 dB) while quiet edges stay unboosted.
     assert float(np.mean(np.abs(boosted[int(0.8 * SR):int(1.2 * SR)]))) == pytest.approx(0.02 * (10 ** (12.0 / 20.0)), rel=0.05)
     assert float(np.mean(np.abs(boosted[:int(0.3 * SR)]))) == pytest.approx(0.00025, rel=0.05)
 
-    # Normal-level speech (-20 dBFS) is left untouched, as is speech that started loud at the mic.
+    # Normal-level speech (-20 dBFS) is left untouched and still reports its measured levels.
     normal_turn = np.full(SR, 0.1, np.float32)
-    same, zero_gain, _, _ = normalize_loudness(normal_turn)
+    same, zero_gain, n_from, _, n_peak = normalize_loudness(normal_turn)
     assert zero_gain == 0.0 and np.array_equal(same, normal_turn)
-    attenuated = normal_turn * 0.5  # -26 dBFS output from a -20 dBFS raw input
-    same_att, att_gain, _, _ = normalize_loudness(attenuated, raw_audio=normal_turn)
-    assert att_gain == 0.0 and np.array_equal(same_att, attenuated)
-    # Moderately quiet bedroom speech (-22 dBFS at both mic and output) gets raised to -18 dBFS.
+    assert n_from == pytest.approx(-20.0, abs=0.1) and n_peak == pytest.approx(-20.0, abs=0.1)
+    # Moderately quiet speech (-22 dBFS after Isolation, even if a loud TV was in raw) gets raised to -18 dBFS.
     bedroom_turn = np.full(SR, 0.079, np.float32)
-    _, bed_gain, _, bed_to = normalize_loudness(bedroom_turn, raw_audio=bedroom_turn)
+    _, bed_gain, _, bed_to, _ = normalize_loudness(bedroom_turn)
     assert bed_gain == pytest.approx(4.0, abs=0.2) and bed_to == pytest.approx(-18.0, abs=0.2)
 
     # Follow._send_held records a loudness step on the Session timeline when gain is applied.

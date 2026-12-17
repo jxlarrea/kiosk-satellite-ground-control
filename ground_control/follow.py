@@ -1532,17 +1532,17 @@ class Follow:
                 self.left_out += 1
                 self._leave_out(held)
                 return False
-        raw_held = np.concatenate([self._audio(a, b) for a, b in held])
         cleaned = self._after_wake_word(np.concatenate([span[a - start:b - start] for a, b in held]), start, events)
         if self.cfg.loudness_max_gain_db > 0:
-            cleaned, gain_db, from_db, to_db = normalize_loudness(
-                cleaned, self.cfg.loudness_target_db, self.cfg.loudness_max_gain_db, raw_audio=raw_held
+            cleaned, gain_db, from_db, to_db, peak_db = normalize_loudness(
+                cleaned, self.cfg.loudness_target_db, self.cfg.loudness_max_gain_db
             )
-            if gain_db > 0:
+            if peak_db is not None:
                 self.timeline.append({
                     "t": round(end / SR, 3), "kind": "loudness",
                     "gain_db": round(gain_db, 1), "from_db": round(from_db, 1),
-                    "to_db": round(to_db, 1), "turn": self.turns,
+                    "to_db": round(to_db, 1), "peak_db": round(peak_db, 1),
+                    "turn": self.turns,
                 })
         # In pieces no bigger than the stream's own, so a whole turn doesn't
         # reach Home Assistant as one message.

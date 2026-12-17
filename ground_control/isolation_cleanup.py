@@ -149,39 +149,36 @@ def normalize_loudness(
     max_gain_db: float = 12.0,
     min_boost_db: float = 2.0,
     quiet_below_db: float = -21.0,
-    raw_audio: np.ndarray | None = None,
-) -> tuple[np.ndarray, float, float, float]:
+) -> tuple[np.ndarray, float, float, float, float | None]:
     """Raise genuinely quiet speech toward ``target_db`` while leaving pauses alone.
 
-    Returns ``(output, gain_db, from_db, to_db)``. Normal or already-loud
-    turns return ``gain_db == 0.0`` and the input array untouched. When
-    ``raw_audio`` is given, the microphone signal itself must also be below
-    ``quiet_below_db`` so turns that started loud at the mic are left alone.
-    Gain is capped strictly below -1.5 dBFS against the true sample peak so no
-    sample clips or distorts.
+    Returns ``(output, gain_db, from_db, to_db, peak_db)``. ``peak_db`` is
+    ``None`` when the clip has no measurable speech. Normal or already-loud
+    turns return ``gain_db == 0.0`` and the input array untouched. Gain is
+    capped strictly below -1.5 dBFS against the true sample peak so no sample
+    clips or distorts.
     """
     if max_gain_db <= 0:
-        return audio, 0.0, 0.0, 0.0
+        return audio, 0.0, 0.0, 0.0, None
     measured = _speech_p95(audio)
     if measured is None:
-        return audio, 0.0, 0.0, 0.0
+        return audio, 0.0, 0.0, 0.0, None
     lvl, p95 = measured
-    if p95 < -52.0 or p95 >= quiet_below_db:
-        return audio, 0.0, p95, p95
-    if raw_audio is not None:
-        raw_measured = _speech_p95(raw_audio)
-        if raw_measured is not None and raw_measured[1] >= quiet_below_db:
-            return audio, 0.0, p95, p95
+    if p95 < -52.0:
+        return audio, 0.0, p95, p95, None
     if int(np.count_nonzero(lvl >= max(p95 - 15.0, -52.0))) < 6:
-        return audio, 0.0, p95, p95
+        return audio, 0.0, p95, p95, None
     peak = float(np.max(np.abs(audio)))
-    if peak < 1e-6 or peak >= 0.50:
-        return audio, 0.0, p95, p95
+    if peak < 1e-6:
+        return audio, 0.0, p95, p95, None
+    peak_db = float(20.0 * np.log10(peak))
+    if p95 >= quiet_below_db or peak >= 0.50:
+        return audio, 0.0, p95, p95, peak_db
 
     headroom_db = 20.0 * np.log10(0.841 / peak)
     gain_db = min(max_gain_db, target_db - p95, max(0.0, headroom_db))
     if gain_db < min_boost_db:
-        return audio, 0.0, p95, p95
+        return audio, 0.0, p95, p95, peak_db
 
     n_frames = len(lvl)
     g = float(10.0 ** (gain_db / 20.0))
@@ -192,4 +189,5 @@ def normalize_loudness(
     centers = (np.arange(n_frames, dtype=np.float32) + 0.5) * LOUD_FRAME
     env = np.interp(np.arange(len(audio), dtype=np.float32), centers, env_f).astype(np.float32)
     out = (audio.astype(np.float32) * env).astype(np.float32)
-    return out, gain_db, p95, p95 + gain_db
+    out_peak = float(20.0 * np.log10(max(float(np.max(np.abs(out))), 1e-9)))
+    return out, gain_db, p95, p95 + gain_db, out_peak
