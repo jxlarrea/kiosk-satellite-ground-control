@@ -205,8 +205,9 @@ function steps(record) {
     else if (p.kind === "isolated" && p.skipped) out.push(["Isolation not used", `Isolation returned this part ${Math.abs(p.kept_db)} dB quieter, as if the user wasn't talking in it. It went to the assistant as Trimming left it, with other voices still under the user's words. Isolation took ${p.ms} ms.`, p.t]);
     else if (p.kind === "isolated") {
       const muted = p.muted_s ? ` Muted ${p.muted_s} s of background audio before the first word.` : "";
+      const after = p.muted_after_s ? ` Muted ${p.muted_after_s} s of background audio after the last word.` : "";
       const ending = p.ending_retry ? " A second pass with less background audio preserved a clearer ending." : "";
-      out.push(["Isolation", `Processed the command in ${p.ms} ms.${muted}${ending}`, p.t]);
+      out.push(["Isolation", `Processed the command in ${p.ms} ms.${muted}${after}${ending}`, p.t]);
     }
   }
   return out.sort((a, b) => a[2] - b[2]).map(([title, desc, t]) => h("div", { class: "row" },

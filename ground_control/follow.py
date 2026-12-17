@@ -52,7 +52,16 @@ import numpy as np
 from . import SAMPLE_RATE
 from .aligner import stream_start
 from .engine import QUANTUM, Embedder
-from .isolation_cleanup import PRE_ROLL, clearer_ending, delayed_speech, mute_background
+from .isolation_cleanup import (
+    FRAME as CLEAN_FRAME,
+    PRE_ROLL,
+    _levels,
+    clearer_ending,
+    delayed_speech,
+    mute_background,
+    mute_trailing,
+    trailing_background,
+)
 from .isolator import QUANTUM as ISOLATOR_QUANTUM
 from .models import ISOLATOR_MODEL, SpeakerModel
 from .people import People
@@ -1456,6 +1465,8 @@ class Follow:
                 if (self.turns == 1 and not self._is_continuation and self.speaker and self.speaker.get("id")
                         and self.speaker.get("by") != "conversation"):
                     cleaned_span = self._clean_start(span, cleaned_span, held[0], voiceprint, step)
+                if self.speaker and self.speaker.get("id"):
+                    cleaned_span = self._clean_end(span, cleaned_span, start, held, voiceprint, step)
                 span = cleaned_span
             self.timeline.append(step)
         elif judge:
@@ -1491,6 +1502,57 @@ class Follow:
             isolated = self._retry_ending(isolated, start, onset, voiceprint, step)
         step["muted_s"] = round((onset - PRE_ROLL) / SR, 3)
         return mute_background(isolated, onset)
+
+    def _clean_end(self, raw: np.ndarray, isolated: np.ndarray, start: int, held: list[tuple[int, int]],
+                   voiceprint: np.ndarray, step: dict[str, Any]) -> np.ndarray:
+        """Mute background speech that bled through after a suppressed end-of-speech pause."""
+        gaps = trailing_background(raw, isolated, self.cfg.eos_silence_s)
+        if not gaps:
+            return isolated
+        peak = float(_levels(isolated).max())
+        base_refs = [voiceprint]
+        if self._prior_user_emb is not None:
+            base_refs.append(self._prior_user_emb)
+        if (self.turns > 1 or self._is_continuation) and self._first_turn_emb is not None:
+            base_refs.append(self._first_turn_emb)
+        for g0, g1 in gaps:
+            abs_g0, abs_g1 = start + g0, start + g1
+            if any(t >= abs_g1 and sc >= self.model.threshold for t, sc in self._checks):
+                continue
+            pieces = [isolated[max(a, abs_g1) - start:b - start] for a, b in held if b > abs_g1 and max(a, abs_g1) < b]
+            if not pieces:
+                continue
+            tail = np.concatenate(pieces)
+            if len(tail) < 3 * CLEAN_FRAME:
+                continue
+            tl = _levels(tail)
+            aud = np.flatnonzero((tl > min(peak - 25, -42)) & (tl > -42))
+            if len(aud) < 3:
+                continue
+            island = tail[int(aud[0]) * CLEAN_FRAME:(int(aud[-1]) + 1) * CLEAN_FRAME]
+            win = int(self.cfg.answer_window_s * SR)
+            if len(island) <= win:
+                sub = island
+            else:
+                step_n = SR // 10
+                best_i = max(range(0, len(island) - win + 1, step_n),
+                             key=lambda k: float(np.dot(island[k:k + win], island[k:k + win])))
+                sub = island[best_i:best_i + win]
+            refs = list(base_refs)
+            pre = [self._check_embs[c] for c, sc in self._checks
+                   if c < abs_g0 and sc >= self.model.threshold - 0.03 and c in self._check_embs]
+            if pre:
+                refs.append(_unit(0.5 * voiceprint + 0.5 * _unit(np.sum(pre, axis=0))))
+            emb = self.embedder.embed(sub)
+            score = max(float(r @ emb) for r in refs)
+            line = self.model.other_threshold - (0.04 if len(island) < int(0.75 * SR) else 0.0)
+            if score >= line:
+                continue
+            stop = min(len(isolated), g0 + PRE_ROLL)
+            if len(isolated) > stop:
+                step["muted_after_s"] = round((len(isolated) - stop) / SR, 3)
+                return mute_trailing(isolated, g0)
+        return isolated
 
     def _retry_ending(self, original: np.ndarray, start: int, onset: int, voiceprint: np.ndarray,
                       step: dict[str, Any]) -> np.ndarray:

@@ -1,4 +1,4 @@
-"""Remove residual background from an isolated command with a delayed start."""
+"""Remove residual background from an isolated command before or after speech."""
 
 from __future__ import annotations
 
@@ -80,3 +80,52 @@ def clearer_ending(original: np.ndarray, retry: np.ndarray, onset: int) -> bool:
     return bool(new.max() < peak - 15 and new[:5].max() > peak - 30
                 and np.count_nonzero(new[:5] >= old[:5] + 6) >= 2
                 and np.all(new[5:] <= np.maximum(peak - 30, old[5:] + 3)))
+
+
+def trailing_background(raw: np.ndarray, isolated: np.ndarray, silence_s: float = 0.7) -> list[tuple[int, int]]:
+    """Return (gap_start, gap_end) sample offsets of suppressed pauses followed by audible sound.
+
+    When another voice keeps a turn open after the user stops speaking,
+    Isolation often silences an end-of-speech stretch and then lets a loud
+    burst of that voice bleed through. Only act after clear kept speech and
+    at least ``silence_s`` of suppressed background audio.
+    """
+    min_gap = max(14, round(silence_s * SR / FRAME))
+    if len(raw) < (min_gap + 10) * FRAME:
+        return []
+    before, after = _levels(raw), _levels(isolated)
+    peak = float(after.max())
+    if peak < -35:
+        return []
+    strong = (after >= peak - 18) & (after >= -38)
+    runs = np.flatnonzero(strong[:-2] & strong[1:-1] & strong[2:])
+    if not len(runs):
+        return []
+    quiet = after <= min(peak - 28, -45)
+    out: list[tuple[int, int]] = []
+    i, n = int(runs[0]) + 3, len(after)
+    while i < n:
+        if not quiet[i]:
+            i += 1
+            continue
+        j = i + 1
+        while j < n and quiet[j]:
+            j += 1
+        if j - i >= min_gap and j < n:
+            suppressed = (before[i:j] >= max(peak - 25, -40)) & (after[i:j] < before[i:j] - 18)
+            audible = (after[j:] > min(peak - 25, -42)) & (after[j:] > -42)
+            if int(np.count_nonzero(suppressed)) >= 4 and int(np.count_nonzero(audible)) >= 3:
+                out.append((i * FRAME, j * FRAME))
+        i = j
+    return out
+
+
+def mute_trailing(isolated: np.ndarray, gap_start: int) -> np.ndarray:
+    """Keep the timing and 300 ms of room after speech. Fade out over 10 ms."""
+    out = isolated.copy()
+    stop = min(len(out), gap_start + PRE_ROLL)
+    fade = min(SR // 100, len(out) - stop)
+    if fade > 0:
+        out[stop:stop + fade] *= np.linspace(1, 0, fade, dtype=np.float32)
+    out[stop + fade:] = 0
+    return out

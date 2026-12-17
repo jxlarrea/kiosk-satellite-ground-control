@@ -12,6 +12,8 @@ from ground_control.isolation_cleanup import (
     clearer_ending,
     delayed_speech,
     mute_background,
+    mute_trailing,
+    trailing_background,
 )
 from ground_control.models import SPEAKER_MODELS
 from ground_control.people import People
@@ -172,3 +174,57 @@ def test_a_weak_opening_confirmed_by_more_speech_starts_once(tmp_path, vad, next
         f._apply(i, "other", events)
     assert [e["type"] for e in events if e["type"] != "audio"] == ["turn_start", "other_voice", "turn_end"]
     assert f.turns == 1 and f.isolation_skipped == 1
+
+
+def test_trailing_background_detects_suppressed_pause_before_leaked_speech():
+    # 0.8 s of user speech, 1.0 s of suppressed TV, 0.8 s of leaked TV, 0.4 s of muted tail.
+    raw = np.full(3 * SR, 0.1, np.float32)
+    clean = raw * 0.0005
+    clean[4 * FRAME:16 * FRAME] = 0.1
+    clean[36 * FRAME:52 * FRAME] = 0.08
+    assert trailing_background(raw, clean, 0.7) == [(16 * FRAME, 36 * FRAME)]
+    # Relaxed finished-speaking detection needs 1.25 s of suppressed pause.
+    assert trailing_background(raw, clean, 1.25) == []
+    # A natural pause in a quiet room has nothing suppressed and is left alone.
+    quiet_room = raw.copy()
+    quiet_room[16 * FRAME:36 * FRAME] = 0.0001
+    assert trailing_background(quiet_room, clean, 0.7) == []
+
+    muted = mute_trailing(clean, 16 * FRAME)
+    stop = 16 * FRAME + PRE_ROLL
+    assert np.array_equal(muted[:stop], clean[:stop])
+    assert np.all(muted[stop + SR // 100:] == 0)
+
+
+@pytest.mark.parametrize(("tail_score", "checks", "should_mute"), [
+    (0.18, [], True),
+    (0.42, [], False),
+    (0.18, [(2 * SR + 2 * FRAME, 0.55)], False),
+])
+def test_follow_mutes_leaked_tv_after_command_but_keeps_user_continuation(tmp_path, vad, tail_score, checks, should_mute):
+    raw = np.full(3 * SR, 0.1, np.float32)
+    clean = raw * 0.0005
+    clean[4 * FRAME:16 * FRAME] = 0.1
+    clean[36 * FRAME:52 * FRAME] = 0.08
+
+    f = Follow(FollowConfig(isolation_quiet_lead_s=0), SPEAKER_MODELS["accurate"],
+               SimpleNamespace(embed=lambda audio: np.array([tail_score], np.float32)),
+               vad, People(tmp_path, vad), isolator=SimpleNamespace(clean=lambda audio, ref: clean.copy()))
+    f._ref = np.ones(1, np.float32)
+    f._buf, f.n = raw, len(raw)
+    f._identified = True
+    f.turns = 1
+    f._checks = checks
+    f.speaker = {"id": "known", "by": "voice"}
+    f._held = [(0, len(raw))]
+    events = []
+    assert f._send_held(events)
+    result = np.concatenate([e["audio"] for e in events])
+    stop = 16 * FRAME + PRE_ROLL
+    assert np.array_equal(result[:stop], clean[:stop])
+    if should_mute:
+        assert np.all(result[stop + SR // 100:] == 0)
+        assert f.timeline[-1]["muted_after_s"] == pytest.approx((len(raw) - stop) / SR, abs=1e-3)
+    else:
+        assert np.array_equal(result, clean)
+        assert "muted_after_s" not in f.timeline[-1]

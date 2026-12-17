@@ -2,6 +2,11 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
+## Unreleased
+
+### Fixes
+- **Less TV speech after a command with Isolation.** When a loud background voice hovered near the **Other voice threshold** right after the user stopped speaking, single-dip bridging in Trimming could keep the turn open across several seconds of that voice. Even when Isolation silenced the first second or more after the command, a louder burst later in the turn could still bleed through and reach the assistant. After at least an end-of-speech pause of suppressed background audio, any remaining speech stretch that scores below the **Other voice threshold** against the user's voiceprint and verified turn checks is now muted after 0.3 seconds.
+
 ## v2026.12.12 - 2026-12-16
 
 ### Improvements
