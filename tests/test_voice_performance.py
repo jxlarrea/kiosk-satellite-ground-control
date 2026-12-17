@@ -72,7 +72,7 @@ def test_follow_up_shares_one_embedding_without_rounding_the_decision(tmp_path, 
     assert f._send_held(events, judge=True) is keep
     assert len(samples) == 1 and len(samples[0]) == 24000
     assert np.all(samples[0] == 0.5)
-    assert f.timeline[-1]["to_user"] == -0.866
+    assert next(s for s in reversed(f.timeline) if "to_user" in s)["to_user"] == -0.866
     assert bool(events) is keep
 
 

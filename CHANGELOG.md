@@ -2,7 +2,7 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
-## Unreleased
+## v2026.12.13 - 2026-12-17
 
 ### Improvements
 - **Speech loudness normalization on quiet turns.** Far-field commands spoken across a room often reach the assistant at -30 to -42 dBFS, where speech-to-text models drop short words and mishear consonants. Held turns with quiet speech (95th-percentile level under -21 dBFS and sample peak under -6 dBFS) now raise active speech up to -18 dBFS (capped at +12 dB and -1.5 dBFS sample peak) while leaving pauses at their original level. The Session page lists a **Speech level** step on every held turn showing either the applied boost and before/after levels or that speech was already loud enough.
