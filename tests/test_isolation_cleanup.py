@@ -228,3 +228,52 @@ def test_follow_mutes_leaked_tv_after_command_but_keeps_user_continuation(tmp_pa
     else:
         assert np.array_equal(result, clean)
         assert "muted_after_s" not in f.timeline[-1]
+
+
+@pytest.mark.parametrize(("retry_supp_gain", "expect_retry_used"), [(0.05, True), (0.9, False)])
+def test_short_first_turn_passthrough_retries_with_best_wake_slice(tmp_path, vad, retry_supp_gain, expect_retry_used):
+    """When Isolation returns a short first turn untouched despite low checks, retry with the wake primer."""
+    # Wake clip: first second is TV (low score), last 1.25 s is user (high score).
+    wake = np.concatenate([np.full(SR, 0.05, np.float32), np.full(int(1.25 * SR), 0.2, np.float32)])
+    raw = np.full(4 * SR, 0.1, np.float32)
+    raw[SR:2 * SR] = 0.2
+    calls = []
+
+    def embed(audio):
+        # User speech has amplitude ~0.2 in wake tail or isolated turn; TV has ~0.05.
+        return np.array([0.6 if float(np.mean(np.abs(audio))) > 0.08 else 0.15], np.float32)
+
+    def isolate(audio, ref):
+        calls.append(len(audio))
+        if len(calls) == 1:
+            return audio.copy()  # Pass 1: 0 dB pass-through
+        out = audio.copy()
+        # Retry: keep user turn (up to 2 s in raw), attenuate TV tail (after 2 s in raw).
+        pref = len(audio) - len(raw)
+        out[pref + 2 * SR:] *= retry_supp_gain
+        return out
+
+    f = Follow(FollowConfig(isolation_quiet_lead_s=0), SPEAKER_MODELS["accurate"],
+               SimpleNamespace(embed=embed), vad, People(tmp_path, vad),
+               isolator=SimpleNamespace(clean=isolate))
+    f._primer_raw = wake
+    f._primer_emb = np.array([0.6], np.float32)
+    f._ref, f._ref_kind = np.ones(1, np.float32), "person"
+    f._identified = True
+    f.speaker = {"id": "known", "by": "voice"}
+    f._buf, f.n = raw, len(raw)
+    f.turns = 1
+    f._turn_user_s = 1.1
+    f._checks = [(int(3.0 * SR), 0.15), (int(3.4 * SR), 0.12)]
+    f._held = [(SR, int(2.5 * SR))]
+    events = []
+    assert f._send_held(events)
+    assert len(calls) == 2
+    # Retry used 1.25 s primer + 0.75 s gap + 4.0 s raw = 6.0 s.
+    assert calls[1] == 6 * SR
+    result = np.concatenate([e["audio"] for e in events])
+    assert bool(f.timeline[-1].get("again")) == expect_retry_used
+    if expect_retry_used:
+        assert np.allclose(result[-SR // 4:], 0.1 * retry_supp_gain)
+    else:
+        assert np.allclose(result[-SR // 4:], 0.1)

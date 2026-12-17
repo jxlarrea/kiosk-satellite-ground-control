@@ -1368,15 +1368,22 @@ class Follow:
                 cached_la, lb0 = self._loudest(around, ctx, start, end)
                 cached_emb = self._turn_embedding(around, ctx, cached_la, lb0)
                 out_sc_0 = float(voiceprint @ cached_emb)
-            primer = self._valid_primer(ctx, voiceprint) if (gone and not self._used_primer and not opening) else None
+            supp_0 = (self._other_suppression_db(ctx, self.n, around)
+                      if not gone and not opening and not self._used_primer
+                      and self._turn_user_s <= self.cfg.isolation_primer_speech_s else None)
+            passthrough = supp_0 is not None and supp_0 < 6.0
+            primer = (self._valid_primer(ctx, voiceprint)
+                      if (gone or passthrough) and not self._used_primer and not opening else None)
             can_retry_gone = gone and not opening and (not judge or strong or not self.cfg.judge_retry_strong_only)
             wrong_voice = not gone and cached_emb is not None and out_sc_0 < m_.threshold - 0.08
-            if (can_retry_gone and (primer is not None or adapted_vp is not None)) or wrong_voice:
+            can_retry_pass = passthrough and (primer is not None or adapted_vp is not None)
+            if (can_retry_gone and (primer is not None or adapted_vp is not None)) or wrong_voice or can_retry_pass:
                 t_r = time.perf_counter()
                 vp_r = adapted_vp if adapted_vp is not None else voiceprint
                 try:
-                    if can_retry_gone and primer is not None:
-                        cand = self._clean_with_primer(primer, np.zeros(0, dtype=np.float32),
+                    if (can_retry_gone or can_retry_pass) and primer is not None:
+                        p_clip = self._best_primer_slice(primer, voiceprint) if can_retry_pass else primer
+                        cand = self._clean_with_primer(p_clip, np.zeros(0, dtype=np.float32),
                                                        self._audio(ctx, self.n).copy(), vp_r)
                     else:
                         cand = self._isolated(ctx, self.n, start, vp_r)
@@ -1393,6 +1400,13 @@ class Follow:
                         if gone:
                             accept_r = True
                             new_la, new_emb = None, None
+                        elif can_retry_pass and not wrong_voice:
+                            supp_r = self._other_suppression_db(ctx, self.n, cand)
+                            new_la, lb_a = self._loudest(cand, ctx, start, end)
+                            new_emb = self._turn_embedding(cand, ctx, new_la, lb_a)
+                            sc_r = float(voiceprint @ new_emb)
+                            accept_r = (supp_r is not None and supp_0 is not None
+                                        and supp_r >= supp_0 + 8.0 and sc_r >= m_.other_threshold + 0.05)
                         else:
                             new_la, lb_a = self._loudest(cand, ctx, start, end)
                             new_emb = self._turn_embedding(cand, ctx, new_la, lb_a)
@@ -1666,6 +1680,42 @@ class Follow:
         if len(wk) > 2 * SR:
             wk = wk[:max(2 * SR, len(wk) - int(0.4 * SR))]
         return wk
+
+    def _best_primer_slice(self, primer: np.ndarray, voiceprint: np.ndarray) -> np.ndarray:
+        """Pick the 1.25 s slice of the wake buffer that matches the user best."""
+        win = int(1.25 * SR)
+        if len(primer) <= win:
+            return primer
+        best_s, best_i = -2.0, len(primer) - win
+        for i in range(0, len(primer) - win + 1, SR // 4):
+            sub = primer[i:i + win]
+            if float(np.mean(sub * sub)) < 1e-7:
+                continue
+            sc = float(voiceprint @ self.embedder.embed(sub))
+            if sc > best_s:
+                best_s, best_i = sc, i
+        return primer[best_i:best_i + win]
+
+    def _other_suppression_db(self, ctx: int, end_n: int, around: np.ndarray) -> float | None:
+        """How many dB Isolation suppressed low-scoring stretches inside ``[ctx, end_n]``."""
+        lo_centers = [c for c, sc in self._checks
+                      if sc < self.model.other_threshold and ctx + SR // 4 <= c <= end_n - SR // 4]
+        if not lo_centers:
+            return None
+        raw_e, out_e, n_samp = 0.0, 0.0, 0
+        for c in lo_centers:
+            a, b = max(ctx, c - SR // 4), min(end_n, c + SR // 4)
+            if b <= a:
+                continue
+            r_seg = self._audio(a, b)
+            o_seg = around[a - ctx:b - ctx]
+            if len(r_seg) == len(o_seg) and len(r_seg) > 0:
+                raw_e += float(np.dot(r_seg, r_seg))
+                out_e += float(np.dot(o_seg, o_seg))
+                n_samp += len(r_seg)
+        if n_samp < SR // 4 or raw_e < 1e-7:
+            return None
+        return float(10.0 * np.log10((raw_e + 1e-12) / (out_e + 1e-12)))
 
     def _clean_with_primer(self, primer: np.ndarray, extra_room: np.ndarray, seg: np.ndarray,
                            voiceprint: np.ndarray) -> np.ndarray:
