@@ -2,7 +2,7 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
-## Unreleased
+## v2026.12.14 - 2026-12-18
 
 ### Fixes
 - **Restore Voice Isolator and Vision Match speed on Pascal GPUs (#47).** Consumer and workstation Pascal cards (GTX 10-series, Titan X/Xp, Quadro P-series and Tesla P4/P40, compute capability 6.1) run native FP16 math at 1/64 of their FP32 rate, so switching the Voice Isolator core to FP16 in 2026.12.12 made Isolation much slower on them and the FP16 Accurate Hand Gestures and Face Recognition models hit the same penalty. On CUDA GPUs below compute capability 7.0 (or when `CUDA_FP32=true` is set), FP16 ONNX models are now converted to FP32 in memory at load time while keeping the faster sequence-first Voice Isolator graph. Volta, Turing (GTX 16-series and RTX 20-series) and newer GPUs continue running FP16.
