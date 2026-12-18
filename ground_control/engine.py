@@ -106,6 +106,9 @@ def _reason(text: str) -> str:
     return (lines[-1] if lines else "unknown error")[:300]
 
 
+from .cuda_fp32 import model_for_cuda
+
+
 def open_session(path: Path, so: ort.SessionOptions, use_cuda: bool,
                  cuda_options: dict | None = None) -> ort.InferenceSession:
     """An onnxruntime session on the GPU when ``use_cuda``, else on the CPU.
@@ -117,7 +120,8 @@ def open_session(path: Path, so: ort.SessionOptions, use_cuda: bool,
         reason = "this image has no CUDA support"
     else:
         try:
-            session = ort.InferenceSession(str(path), so, providers=providers(True, cuda_options))
+            provs = providers(True, cuda_options)
+            session = ort.InferenceSession(model_for_cuda(path), so, providers=provs)
         except Exception as err:  # noqa: BLE001 - every CUDA failure is reported the same way
             reason = _reason(str(err))
         else:
