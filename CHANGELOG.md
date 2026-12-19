@@ -2,6 +2,11 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
+## Unreleased
+
+### Changed
+- **Personal entity associations moved to Kiosk Satellite Users & Roles.** The **To-do list**, **Calendar**, **Playlist** and **Person** fields have been removed from the **People** page now that Kiosk Satellite manages each user's Home Assistant `person`, personal calendar, personal to-do list and Music Assistant playlist under **Settings > Users & Roles**. Values saved earlier in `people.json` remain preserved and continue to be served to Kiosk Satellite so existing profiles import automatically without reconfiguration.
+
 ## v2026.12.14 - 2026-12-18
 
 ### Fixes

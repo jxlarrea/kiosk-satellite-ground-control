@@ -2,7 +2,7 @@
 
 Navigate to **People** in the Ground Control app.
 
-This page lists everyone Voice Match and Face Recognition can recognize. It holds each person's voice, face, color and the things "my" means for them. The list on the left shows each person, whether their voice and face are enrolled and how many device models the voice is enrolled on.
+This page lists everyone Voice Match and Face Recognition can recognize. It holds each person's voice, face and color. The list on the left shows each person, whether their voice and face are enrolled and how many device models the voice is enrolled on.
 
 ## Adding a Person
 
@@ -72,18 +72,9 @@ There is no check for a real person, so a photo or a video of an enrolled person
 
 **Color on the kiosk** is the person's color: the name before a command on the voice overlay, the listening arc on a device with a light ring, the ring around their picture on the recognition cards and the person's marks in the Ground Control app.
 
-## Home Assistant and Personal Commands
+## Users & Roles in Kiosk Satellite
 
-Each person can be linked to things in Home Assistant. As you type, the fields suggest matching entities and Music Assistant's playlists.
-
-| Field | What it does |
-| --- | --- |
-| To-do list | "Add milk to my list" and "what's on my list" use it when this person says them. |
-| Calendar | "What's on my calendar" reads it. |
-| Playlist | "Play my playlist" plays it in Music Assistant. |
-| Person | This person in Home Assistant. The People page and the kiosk's recognition cards show their Home Assistant picture. Speaker events and face events include it for automations. |
-
-The kiosks receive these along with the voices, so "my" works on the kiosk with no extra step. Anyone without a list of their own uses the shared list. Kiosk Satellite's blueprints add the sentences to Home Assistant's own conversation agent and to LLM agents. See [Personal Commands](https://github.com/jxlarrea/kiosk-satellite/blob/main/docs/voice-match.md#personal-commands) in the Kiosk Satellite docs.
+Link each enrolled person to their Kiosk Satellite profile under **Settings > Users & Roles** on the kiosk (or in the kiosk's remote admin). Each user's Home Assistant `person`, personal calendar, personal to-do list and Music Assistant playlist are set there. Any associations saved earlier in Ground Control remain stored and are imported automatically when you import users from Home Assistant in Kiosk Satellite. See [Users & Roles](https://github.com/jxlarrea/kiosk-satellite/blob/main/docs/users.md) in the Kiosk Satellite docs.
 
 ## Renaming and Forgetting
 

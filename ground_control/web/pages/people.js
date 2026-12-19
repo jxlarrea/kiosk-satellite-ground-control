@@ -1,15 +1,9 @@
 import { api, audioUrl, socket } from "../api.js";
 import { shell } from "../app.js";
-import { ago, ask, chip, disc, h, icon, pageHead, refreshPicture, section, toast } from "../ui.js";
+import { ago, ask, chip, disc, h, icon, pageHead, section, toast } from "../ui.js";
 
 const COLORS = [["#56814F", "Green"], ["#7A5BA6", "Violet"], ["#8A6516", "Ochre"], ["#3D64A8", "Blue"],
   ["#3F7F86", "Teal"], ["#9A4A86", "Magenta"]];
-const THINGS = [
-  ["todo_list", "To-do list", 'Add to it and read it with "my list"', "todo.", "list"],
-  ["calendar", "Calendar", '"What\'s on my calendar"', "calendar.", "calendar"],
-  ["playlist", "Playlist", '"Play my playlist" in Music Assistant', "", "music"],
-  ["person", "Person", "This person in Home Assistant", "person.", "person"],
-];
 
 // Face Recognition's guided capture, as Ground Control reports it.
 const FACE_STEPS = { look: "Look at the screen", side_a: "Turn your head a little to one side", side_b: "Now a little to the other side",
@@ -258,8 +252,7 @@ function visionCard(p, kiosks, events) {
 // ── The page ────────────────────────────────────────────────────────────
 
 export async function render({ id }) {
-  const [{ people }, { kiosks }, suggestions] = await Promise.all([api("api/people"), api("api/kiosks"),
-    api("api/suggestions").catch(() => ({}))]);
+  const [{ people }, { kiosks }] = await Promise.all([api("api/people"), api("api/kiosks")]);
   const person = people.find((p) => p.id === id) || people[0];
   const kinds = deviceKinds(kiosks);
 
@@ -299,13 +292,13 @@ export async function render({ id }) {
               h("button", { class: "row nowrap add", onclick: add },
                 h("span", { class: "ico" }, icon("plus", 24)),
                 h("div", { class: "grow" }, h("div", { class: "rt" }, "Add a person"))))),
-          person ? detail(person, kiosks, kinds, suggestions, events) : null)),
+          person ? detail(person, kiosks, kinds, events) : null)),
     ],
     cleanup: () => events?.close(),
   };
 }
 
-function detail(p, kiosks, kinds, suggestions, events) {
+function detail(p, kiosks, kinds, events) {
   const save = async (body, done = "Saved") => {
     try { await api(`api/people/${p.id}`, { method: "PATCH", json: body }); toast(done); }
     catch (err) { toast(err.message); }
@@ -333,32 +326,6 @@ function detail(p, kiosks, kinds, suggestions, events) {
         await save({ color: c }, "Color saved");
       },
     })));
-  const things = THINGS.map(([key, label, desc, prefix, ic]) => {
-    // Home Assistant's matching entities (Music Assistant's playlists), offered as it is typed in.
-    const options = suggestions?.[key] || [];
-    const list = options.length ? h("datalist", { id: `s-${key}` },
-      options.map((o) => h("option", { value: o.value, label: o.label || null }))) : null;
-    const input = h("input", { class: "fld wide", id: `t-${key}`, value: p.things?.[key] || "", autocomplete: "off",
-      list: list ? `s-${key}` : null,
-      placeholder: prefix ? `${prefix}${p.name.toLowerCase().replace(/[^a-z0-9]+/g, "_")}` : "Playlist name" });
-    input.addEventListener("change", async () => {
-      const value = input.value.trim() || null;
-      // A to-do list, calendar or person is a Home Assistant entity: half-typed text isn't saved.
-      if (value && prefix && !new RegExp(`^${prefix.replace(".", "\\.")}[a-z0-9_]+$`).test(value)) {
-        input.setAttribute("aria-invalid", "true");
-        toast(`Not saved. Pick one from the list or enter an entity id like ${prefix}${p.name.toLowerCase().replace(/[^a-z0-9]+/g, "_")}.`);
-        return;
-      }
-      input.removeAttribute("aria-invalid");
-      await save({ things: { [key]: value } });
-      p.things = { ...p.things, [key]: value };
-      if (key === "person") refreshPicture({ ...p, picture: !!value });
-    });
-    return h("div", { class: "row" },
-      h("span", { class: "ico" }, icon(ic, 24)),
-      h("div", { class: "grow" }, h("div", { class: "rt" }, h("label", { for: `t-${key}` }, label)), h("div", { class: "rd" }, desc)),
-      input, list);
-  });
   const voice = voiceCoverage(p, kinds);
   const summary = h("div", { class: "chips" },
     p.has_voice
@@ -377,9 +344,6 @@ function detail(p, kiosks, kinds, suggestions, events) {
         h("span", { class: "rd" }, `The Echo Dot ring and the Echo Show screen take this color while ${p.name} is talking.`))),
     voiceCard(p, kiosks, kinds),
     visionCard(p, kiosks, events),
-    section(`What's ${p.name}'s`, `What "my" means when ${p.name} talks. "Add milk to my list" goes on this list on every kiosk.`),
-    h("div", { class: "card" }, things,
-      h("div", { class: "hint" }, icon("info", 18), 'Kiosk Satellite\'s personal commands and to-do blueprints use these when this person says "my". Without a list of their own, "my list" is the shared list.')),
     h("div", { class: "card forget" },
       h("div", { class: "grow" }, h("div", { class: "rt" }, `Forget ${p.name}`),
         h("div", { class: "rd" }, `Deletes ${p.name}'s voice and face with every recording and face picture.`)),

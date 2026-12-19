@@ -66,5 +66,5 @@ If something doesn't work as expected, see [Logs and Issues](logs.md).
 
 ## Optional
 
-- **Personal commands:** set each person's to-do list, calendar and playlist on the People page, so "add milk to my list" goes on the list of the person talking. See [People](people.md#home-assistant-and-personal-commands).
+- **Users & Roles and personal commands:** link each person's Ground Control profile, Home Assistant `person`, personal calendar, to-do list and Music Assistant playlist under **Settings > Users & Roles** in Kiosk Satellite so profile switching and `"my"` voice commands follow whoever is recognized. See [People](people.md#users--roles-in-kiosk-satellite).
 - **LLM conversation agents:** paste the template from **Settings > General > Conversation agents** into the agent's instructions so the speaker's name is passed to the agent. See [Settings](settings.md#conversation-agents).
