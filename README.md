@@ -41,7 +41,7 @@ Voice Match is Ground Control's first set of features. It identifies who is spea
 
 Recognition identifies the speaker from the voiceprints of the people enrolled. On the People page, enroll each person once on every device model they talk to. After that, the speaker is known about a second into each command.
 
-Each kiosk gets a Speaker sensor in Home Assistant. You can also set a kiosk to answer only the people you choose. To pass the speaker to an LLM conversation agent, paste the template from **Settings > General > Conversation agents** into the agent's instructions. "My calendar" or "my list" then means the speaker's.
+Each kiosk gets a Speaker sensor in Home Assistant. You can also set a kiosk to answer only the users allowed on that kiosk under **Users & Roles** in Kiosk Satellite. To pass the speaker to an LLM conversation agent, paste the template from **Settings > General > Conversation agents** into the agent's instructions. "My calendar" or "my list" then means the speaker's.
 
 <p align="center">
   <a href="assets/screenshots/timeline.png"><img src="assets/screenshots/timeline.png" alt="Ground Control Session Timeline" width="650" /></a>  
@@ -81,8 +81,9 @@ Vision Match runs Kiosk Satellite's camera features on Ground Control. The camer
 
 Enroll each person's face once on the People page with a guided capture of about half a minute through a kiosk's camera. After that, the kiosk's **Face** sensor in Home Assistant shows who is at the kiosk and its **People in view** sensor lists everyone recognized. With Kiosk Satellite's settings you can then:
 
-- Dismiss the screensaver only for the people you choose.
-- Skip the kiosk PIN or turn Lockdown Mode off for chosen people.
+- Switch the kiosk's active user profile automatically under **Users & Roles**.
+- Dismiss the screensaver only for the users allowed on that kiosk.
+- Skip the kiosk PIN for recognized administrators or turn Lockdown Mode off for allowed users.
 - Accept a voice that is close to someone's voiceprint when their face is at the kiosk.
 
 Cards on the kiosk screen show who was recognized and what happened because of it. A Face event in Home Assistant fires when someone arrives at the kiosk and when they leave. Ground Control keeps only small pictures of each enrolled face.

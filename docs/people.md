@@ -80,4 +80,4 @@ Link each enrolled person to their Kiosk Satellite profile under **Settings > Us
 
 **Rename** changes the name everywhere including the kiosks.
 
-**Forget** deletes the person, their voice, their face and all their enrollment audio and face pictures. Kiosks that answered only chosen people stop answering them. A kiosk whose chosen people are all gone answers nobody until people are chosen again. Its page on the Kiosks page shows this.
+**Forget** deletes the person, their voice, their face and all their enrollment audio and face pictures. Kiosks set to answer allowed users stop answering them. A kiosk whose allowed users are all gone answers nobody until users are linked again under **Settings > Users & Roles** in Kiosk Satellite. Its page on the Kiosks page shows this.

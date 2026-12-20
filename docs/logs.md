@@ -17,7 +17,7 @@ Useful lines to look for:
 | `kiosk … connected from …` | A kiosk signed in. The line includes its model, Kiosk Satellite version and whether it allows enrollment. |
 | `session … ended: …` | One voice command: who talked and their score, why it ended, how much audio and how long it took. |
 | `rejected …, not one of the people this kiosk answers` | The voice was recognized but the kiosk is set to answer other people. |
-| `answers … Ground Control doesn't have` | The kiosk's chosen people aren't here. See [Chosen People Ground Control Doesn't Have](kiosks.md#chosen-people-ground-control-doesnt-have). |
+| `answers … Ground Control doesn't have` | The kiosk's allowed users aren't linked to people here. See [Allowed Users Ground Control Doesn't Have](kiosks.md#allowed-users-ground-control-doesnt-have). |
 | `Isolation runs on the CPU` | Isolation adds half a second or more to each command. |
 | `vision from …: face and hands with Face Recognition` | A kiosk started sending camera frames. The line lists the features it asked for. `ended after … looks` follows when it stops. |
 | `Vision Match models loaded on …` | The vision models loaded with the first look. The line gives each model and its time on this machine. |

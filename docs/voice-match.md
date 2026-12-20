@@ -29,11 +29,11 @@ The kiosk's page on the [Kiosks](kiosks.md) page shows which of these each kiosk
 
 The user is whoever said the wake word. The kiosk sends the wake word with the command, so the voice is often recognized before the user says anything else. Otherwise it is recognized about a second into the command while the person is still talking.
 
-A voice counts as someone enrolled when its score against their voiceprint is above the **Threshold**. Below it, the voice is unknown. A kiosk set to answer chosen people drops a command from an unknown voice or from someone not chosen.
+A voice counts as someone enrolled when its score against their voiceprint is above the **Threshold**. Below it, the voice is unknown. A kiosk set to answer allowed users drops a command from an unknown voice or from someone not allowed on that kiosk.
 
 A short command is recognized from the speech of the wake word and the command together. If that falls short of the **Threshold**, the command is scored once more as it was heard with the room around it. Only then is the voice left unknown or turned away.
 
-A kiosk that answers chosen people turns a voice away once 2 seconds of speech have named nobody. A TV talking between the wake word and the command can fill those 2 seconds before the user says anything. When the wake word came close to one of those people, the voice is therefore only turned away at the end of the command or after 6 seconds of speech. With [Isolation](#isolation) on, a command that still names nobody is run through Isolation with that person's voiceprint and scored on what comes back. A command said over a TV often reaches the **Threshold** this way when it doesn't as the kiosk heard it.
+A kiosk that answers allowed users turns a voice away once 2 seconds of speech have named nobody. A TV talking between the wake word and the command can fill those 2 seconds before the user says anything. When the wake word came close to one of those people, the voice is therefore only turned away at the end of the command or after 6 seconds of speech. With [Isolation](#isolation) on, a command that still names nobody is run through Isolation with that person's voiceprint and scored on what comes back. A command said over a TV often reaches the **Threshold** this way when it doesn't as the kiosk heard it.
 
 In a conversation, a follow-up carries on with the person recognized in its first turn, so a one word answer like "yes" goes through.
 
@@ -48,7 +48,7 @@ The session's page shows when a voice was accepted this way. The log shows it as
 
 ### Short Answers
 
-When Home Assistant asks a question (`assist_satellite.ask_question`, `assist_satellite.start_conversation`), the reply comes with no wake word to help and "yes" is too short to recognize anyone. A kiosk that answers chosen people still accepts a short reply when it sounds like one of them:
+When Home Assistant asks a question (`assist_satellite.ask_question`, `assist_satellite.start_conversation`), the reply comes with no wake word to help and "yes" is too short to recognize anyone. A kiosk that answers allowed users still accepts a short reply when it sounds like one of them:
 
 - **Up to 0.75 seconds of speech** needs a score against one of their voiceprints just over the **Other voice threshold**. That line is a seventh of the way to the **Threshold**. It is 0.32 with the Accurate model's defaults.
 - **More speech needs a higher score.** The line rises to the **Threshold** at 2 seconds because a voice scores higher against its own voiceprint the more of it there is.
@@ -79,7 +79,7 @@ Which turns can be a short answer depends on how the kiosk reports the turn star
 | A conversation started by hand, with no wake word | No |
 | Kiosk Satellite before 2026.11.31, which doesn't report how the turn started | Yes, for every turn without a wake word |
 
-Turn off **Take short answers** under **Settings > Voice Match > Recognition** to stop this. A kiosk that answers chosen people then drops a short reply to a question, as it did before Ground Control 2026.11.13.
+Turn off **Take short answers** under **Settings > Voice Match > Recognition** to stop this. A kiosk that answers allowed users then drops a short reply to a question, as it did before Ground Control 2026.11.13.
 
 ## Trimming
 
@@ -198,7 +198,7 @@ On an Intel N100, you can speed up Accurate checks with the [CPU](installation.m
 | **Recognition** | | |
 | Speaker model | auto | Accurate or Light. See [Speaker Models](#speaker-models). |
 | Threshold | 0.5 Accurate, 0.4 Light | How close a voice has to be to count as someone enrolled. Higher means fewer mix-ups and more unknown voices. Each model has its own. |
-| Take short answers | on | Accepts a short reply like "yes" or "no" to a question from the assistant when the voice vaguely sounds like one of the people the kiosk accepts. A reply this short isn't enough to recognize who is speaking, so with this off it is ignored. Only applies to kiosks that answer chosen people. See [Short Answers](#short-answers). |
+| Take short answers | on | Accepts a short reply like "yes" or "no" to a question from the assistant when the voice vaguely sounds like one of the people the kiosk accepts. A reply this short isn't enough to recognize who is speaking, so with this off it is ignored. Only applies to kiosks set to answer allowed users. See [Short Answers](#short-answers). |
 | **Trimming** | | |
 | Other voice threshold | 0.29 Accurate, 0.26 Light | Two checks in a row under this score mean someone else is talking. |
 | Finished speaking detection | Default | How long a pause ends a command: 0.7 seconds of silence with Default or 1.25 seconds with Relaxed. With Relaxed every reply comes about half a second later. With a TV on, a command can also end a few seconds late and include some of the TV's speech. It also applies to kiosks with Voice Match on and Trimming off, where Kiosk Satellite's own **Finished speaking detection** has to be Relaxed too. |

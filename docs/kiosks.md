@@ -39,8 +39,8 @@ Every kiosk that discovers Ground Control automatically then gets that address. 
 | Events | What happened on the kiosk as it happens: a session starting, someone recognized or rejected, another voice, the end of speech, enrollments, vision sessions starting and ending, someone recognized by Face Recognition with the others in view, the screensaver dismissed or postponed, each finger gesture, the kiosk PIN or lockdown PIN skipped and Lockdown Mode turned off or on. |
 | Recent sessions | The kiosk's latest sessions. Each opens on the [Sessions](sessions.md) page. |
 
-### Chosen People Ground Control Doesn't Have
+### Allowed Users Ground Control Doesn't Have
 
-A kiosk set to answer chosen people sends Ground Control its list of chosen people. If some of them aren't in this Ground Control, every command from them is rejected. This can happen after moving to another Ground Control or forgetting a person. The kiosk's page shows **Choose again** on the Recognition row, the Overview lists them as not on this Ground Control and the log names the kiosk. In Kiosk Satellite, the **People** setting shows their names in red.
+A kiosk set to answer **Allowed users on this kiosk** sends Ground Control the linked people for the users allowed on that kiosk. If some of them aren't in this Ground Control, every command from them is rejected. This can happen after moving to another Ground Control or forgetting a person. The kiosk's page shows **Relink users** on the Recognition row, the Overview lists them as not on this Ground Control and the log names the kiosk.
 
-To fix it, choose the people again in Kiosk Satellite under **Settings > Ground Control > Voice Match > People**.
+To fix it, update each user's **Ground Control person** link in Kiosk Satellite under **Settings > Users & Roles**.

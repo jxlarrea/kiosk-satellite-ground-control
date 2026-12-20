@@ -173,7 +173,7 @@ export async function render({ area } = {}) {
         progress,
         row("Threshold", `How close a voice has to be to count as someone enrolled. Higher means fewer mix-ups and more unknown voices. Each model has its own threshold. The default is ${s.default_threshold}.`,
           number("thr", s.threshold, "threshold"), "thr"),
-        row("Take short answers", "Accepts a short reply to a question from the assistant, like \"yes\" or \"no\", when the voice vaguely sounds like one of the people the kiosk accepts. A reply this short isn't enough to recognize who is speaking, so with this off it is ignored. Only applies to kiosks that answer chosen people.",
+        row("Take short answers", "Accepts a short reply to a question from the assistant, like \"yes\" or \"no\", when the voice vaguely sounds like one of the people the kiosk accepts. A reply this short isn't enough to recognize who is speaking, so with this off it is ignored. Only applies to kiosks set to answer allowed users.",
           toggle(s.short_answers, "Take short answers", (v) => save({ short_answers: v })))),
 
       section("Trimming", "Other voices are cut out between the user's words and long pauses are shortened."),

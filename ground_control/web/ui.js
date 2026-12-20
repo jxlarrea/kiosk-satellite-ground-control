@@ -228,7 +228,7 @@ export function modeLabel(mode) {
   return mode === "gated" ? "Gated" : mode === "follow" ? "Follow" : "Live";
 }
 
-/** Who a session's kiosk answers, from its policy and chosen people. */
+/** Who a session's kiosk answers, from its policy and allowed users. */
 export function answersLabel(record, people = []) {
   if (record?.policy === "enrolled") return "Enrolled voices only";
   if (record?.policy === "people") {
@@ -236,8 +236,8 @@ export function answersLabel(record, people = []) {
     const names = (record.people || []).map((id) => byId[id]).filter(Boolean);
     const missing = missingPeople(record, people);
     const gone = missing ? `${missing === 1 ? "1 person" : `${missing} people`} not on this Ground Control` : "";
-    if (names.length) return `Only ${listOf(names)}${gone ? `, and ${gone}` : ""}`;
-    return gone || "Chosen people only";
+    if (names.length) return `Only ${listOf(names)}${gone ? ` and ${gone}` : ""}`;
+    return gone || "Allowed users only";
   }
   return "Anyone";
 }

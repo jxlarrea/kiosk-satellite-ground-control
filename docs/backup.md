@@ -58,7 +58,7 @@ The steps are the same for any old and new installation:
 4. **Start the new installation.** Keep the old one stopped or uninstall it so only one installation is discovered on the network.
 5. **Point the kiosks at the new machine.** Kiosks that connect through automatic discovery need no changes. If you entered the address in a kiosk under **Settings > Ground Control** in Kiosk Satellite, enter the new address there.
 
-Everyone's voice and face stay enrolled. The kiosks stay approved and keep the people they answer. People keep the same IDs, so you don't need to choose them again on a kiosk set to answer chosen people.
+Everyone's voice and face stay enrolled. The kiosks stay approved and keep the users they answer. People keep the same IDs, so you don't need to relink them under **Users & Roles** in Kiosk Satellite.
 
 The new machine might use another speaker model, such as Accurate on a GPU after Light on a Raspberry Pi. In that case the voiceprints for it are rebuilt from the enrollment audio when Ground Control starts. Nobody needs to record again. A new Face Recognition model works the same way: the faces are rebuilt from the face pictures. A model or setting you changed in the app moves with `settings.json`, so check **Settings > Voice Match** and **Settings > Vision Match** on the new machine.
 
@@ -91,4 +91,4 @@ Make a backup file as in [Backing Up](#docker), then:
 
 - **To a Home Assistant app:** stop the app, unpack `ground-control.tgz` and copy its contents into the app's folder with the Samba share. Replace what is there, then start the app.
 
-> **Info:** The copy replaces anyone enrolled on the new installation before the move. If you chose people for a kiosk on the new installation in the meantime, they show in red under **People** in Kiosk Satellite. Choose them again there.
+> **Info:** The copy replaces anyone enrolled on the new installation before the move. If you linked users to newly created people on the new installation in the meantime, update their **Ground Control person** links under **Settings > Users & Roles** in Kiosk Satellite.

@@ -65,8 +65,8 @@ function featureRows(kiosk, lastSession, people, status) {
     : status.isolation ? chip("On", "c-ok") : chip("Off in Ground Control", "c-off");
   return [
     missingPeople(f, people)
-      ? row("Recognition", `Answers: ${kioskAnswers(kiosk, lastSession, people)}. Choose them again in Kiosk Satellite under Ground Control > Voice Match > People.`,
-            chip("Choose again", "c-warn"))
+      ? row("Recognition", `Answers: ${kioskAnswers(kiosk, lastSession, people)}. Update their Ground Control person links in Kiosk Satellite under Users & Roles.`,
+            chip("Relink users", "c-warn"))
       : row("Recognition", `Answers: ${kioskAnswers(kiosk, lastSession, people) || "Anyone"}.`, onOff(true)),
     row("Trimming", "Other voices cut out between the user's words.", onOff(f.trimming)),
     // A kiosk from before this switch doesn't say: it is on there.

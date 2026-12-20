@@ -76,7 +76,7 @@ Ground Control keeps only small pictures of each enrolled face, lined up and 112
 - **Sensors:** the kiosk's **Face** sensor shows the person at the kiosk. Its **People in view** sensor lists everyone recognized with the person at the kiosk first.
 - **Face event:** the kiosk fires `esphome.kiosk_satellite_face` when someone recognized arrives at the kiosk and when they leave. See [Face](https://github.com/jxlarrea/kiosk-satellite/blob/main/docs/events.md#face) in the Kiosk Satellite docs.
 - **Recognition cards:** cards on the kiosk screen show who was recognized and what happened because of it, like the kiosk PIN skipped or Lockdown Mode turned off. See [Recognition Cards](https://github.com/jxlarrea/kiosk-satellite/blob/main/docs/vision-match.md#recognition-cards).
-- **Settings that act on faces:** Kiosk Satellite can let only chosen people dismiss the screensaver (**Detect faces**), skip the kiosk PIN (**Skip the PIN for**), turn Lockdown Mode off (**Disable Lockdown Mode for**) or run Show fingers gestures (**Finger gestures for**).
+- **Settings that act on faces:** Linked users in Kiosk Satellite's [Users & Roles](https://github.com/jxlarrea/kiosk-satellite/blob/main/docs/users.md) can switch profiles automatically (**Switch profile with Vision Match**), dismiss the screensaver only for allowed users (**Detect faces**), skip the kiosk PIN for recognized administrators (**Skip PIN when an admin is recognized**), turn Lockdown Mode off (**Disable Lockdown Mode for allowed users**) or unlock camera finger gestures and At a Glance tap actions by role.
 - **Voices:** with **Confirm voices with faces** on, a voice close to the voiceprint of the person at the kiosk is accepted for them. See [Confirmed by the Face](voice-match.md#confirmed-by-the-face).
 
 A vision session shows who was recognized. It also shows when the kiosk skipped its PIN or turned Lockdown Mode off or on because of who was recognized.
@@ -93,7 +93,7 @@ Ground Control decides when a light would help. All of these have to be true:
 - **The face partly matches someone enrolled.** Its score is at least half the Threshold.
 - **The face still has no name** a second after its first check and after at least two checks.
 
-Motion alone, someone passing by, a face far away, a face turned away, a guest and a face in good light never ask for a light. The kiosk also turns the light on by itself when someone touches a screensaver that only chosen people dismiss in a dark room, since Ground Control can't ask for a light for a face the camera doesn't see. In a week of sessions from four kiosks, about 8 in 10 dark faces close to a kiosk were named within a second without any light. Of the dark faces that got a name at all, 98% scored at least half the Threshold on their first look.
+Motion alone, someone passing by, a face far away, a face turned away, a guest and a face in good light never ask for a light. The kiosk also turns the light on by itself when someone touches a screensaver that only allowed users dismiss in a dark room, since Ground Control can't ask for a light for a face the camera doesn't see. In a week of sessions from four kiosks, about 8 in 10 dark faces close to a kiosk were named within a second without any light. Of the dark faces that got a name at all, 98% scored at least half the Threshold on their first look.
 
 The vision session shows **Face light on** with the light the kiosk used and keeps the frame it was turned on for.
 
