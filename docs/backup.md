@@ -15,6 +15,7 @@ Ground Control keeps all of its data in one folder. Back it up or copy it to ano
 | `settings.json` | The settings changed in the app, such as the speaker model, the vision models, the thresholds and Isolation. |
 | `sessions.db` | Saved sessions and each kiosk's look counts. You don't need to keep it because sessions expire after a few days anyway. |
 | `sessions/` | The audio and frames of saved sessions. Like `sessions.db`, you don't need to keep it. |
+| `backups/` | The backups made under **Settings > Backup**. |
 | `openvino/` | OpenVINO image only. The models compiled for the Intel GPU. You don't need to keep it because it is built again when it is missing. |
 
 The folder's location depends on the installation:
@@ -25,6 +26,19 @@ The folder's location depends on the installation:
 | Docker | It is the volume mounted at `/data`. If you used `docker run` as in the README, it is named `ground-control`. Docker Compose puts the project name in front, such as `kiosk-satellite-ground-control_ground-control`. Run `docker volume ls` to find it. Use that name in the commands below. |
 
 ## Backing Up
+
+### In the Ground Control App
+
+Go to **Settings > Backup**. This works the same way for the Home Assistant app and Docker and nothing has to be stopped.
+
+- **Back up every week** makes a backup every week on the day and time you choose. It is off by default. The last 4 weekly backups are kept and older ones are deleted. If Ground Control is off at that time, the backup is made when it starts again.
+- **Back up now** makes one right away. Backups made this way are kept until you delete them.
+
+Each backup is a zip that you can download from the list. It holds everything in the data folder except `sessions/`, `backups/` and `openvino/`. Sessions from a restored backup still show their details, but their audio and frames only show if the files are still in `sessions/`.
+
+The backups are saved in the `backups/` folder of the data folder, so they are lost if that disk fails. Download one now and then to keep a copy somewhere else. Anyone with the file has everyone's voice and face recordings, so keep it somewhere private.
+
+The sessions database is checked during every backup. If it is damaged, no backup is made and the earlier ones are kept. The Backup page shows why a backup failed. Restart Ground Control to restore the database from the newest backup.
 
 ### Home Assistant App
 
@@ -47,6 +61,34 @@ docker start ground-control
 ```
 
 If you mounted a folder at `/data` instead of a volume, stop the container and copy that folder.
+
+## If the Sessions Database Is Damaged
+
+`sessions.db` is checked every time Ground Control starts. If it is damaged, it is restored from the newest backup that has a good copy of it. Only the sessions saved since that backup are lost. If there is no backup, the Sessions page starts empty. People, voices, faces, kiosks and settings are in other files and stay as they are.
+
+The Overview shows which backup was used until the next restart. The damaged file is kept in the data folder with a name that starts with `sessions.db.damaged`. You can delete it.
+
+## Restoring a Backup by Hand
+
+To go back to how everything was when a backup was made, unpack it into the data folder. If you didn't download it, you can find it in the `backups/` folder of the data folder.
+
+1. **Stop Ground Control.**
+2. **Delete `sessions.db`, `sessions.db-wal` and `sessions.db-shm`** from the data folder. The last two may not be there. If they are left behind, they can damage the restored database.
+3. **Unpack the backup into the data folder.** Replace what is there.
+4. **Start Ground Control.**
+
+As a Home Assistant app, stop the app and do steps 2 and 3 in the app's folder with the Samba share.
+
+With Docker, put the backup in the current folder and run:
+
+```bash
+docker stop ground-control
+docker run --rm -v ground-control:/data -v "$PWD":/backup alpine sh -c \
+  'cd /data && rm -f sessions.db sessions.db-wal sessions.db-shm && unzip -o /backup/BACKUP.zip'
+docker start ground-control
+```
+
+Replace `BACKUP.zip` with the name of the file.
 
 ## Moving to Another Installation
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import calendar
 import html
 import json
 import logging
@@ -364,6 +365,7 @@ async def status(request: web.Request) -> web.Response:
                               "other_threshold": vm.model.other_threshold, "cuda": vm.cfg.cuda,
                               "on_gpu": vm.active.on_gpu, "gpu": vm.gpu, "threads": vm.cfg.threads,
                               "kiosks": sum(k.connected for k in vm.hub.kiosks.values()),
+                              "backup_error": vm.backups.error, "sessions_restored": vm.backups.restored,
                               "isolation": vm.isolator() is not None,
                               "aligner": vm.align and vm._aligner_missing() is None,
                               "isolation_on_gpu": bool(vm.isolator() and vm.isolator().on_gpu),
@@ -1340,6 +1342,8 @@ async def kiosk_ws(request: web.Request) -> web.WebSocketResponse:
         async for msg in ws:
             if msg.type not in (WSMsgType.TEXT, WSMsgType.BINARY):
                 break
+            if vm.hub.kiosks.get(device_id) is not k:
+                break  # deleted on the Kiosks page
             vm.hub.seen(device_id)
             if msg.type == WSMsgType.TEXT:
                 _from_kiosk(vm, device_id, msg.data)
@@ -1432,6 +1436,17 @@ async def kiosk_access(request: web.Request) -> web.Response:
     if k.connected:
         await _send_access(request, device_id)
     return web.json_response(k.public())
+
+
+async def kiosk_delete(request: web.Request) -> web.Response:
+    """Take a kiosk off the Kiosks page, with its approval and its look counts. Its sessions stay."""
+    vm = request.app[VM]
+    k = vm.hub.remove(request.match_info["device_id"])
+    if k is None:
+        raise web.HTTPNotFound(text="no such kiosk")
+    await vm.run(vm.sessions.forget_looks, k.device_id)
+    _LOG.info("kiosk %s deleted", k.name)
+    return web.Response(status=204)
 
 
 async def kiosk_enroll(request: web.Request) -> web.Response:
@@ -1587,6 +1602,49 @@ async def settings_update(request: web.Request) -> web.Response:
         asyncio.get_running_loop().create_task(vm.switch_model(model))
         await asyncio.sleep(0)  # let the switch mark itself as rebuilding
     return await settings_get(request)
+
+
+# ── backups ───────────────────────────────────────────────────────────────
+
+async def backups_get(request: web.Request) -> web.Response:
+    return web.json_response(request.app[VM].backups.public())
+
+
+async def backups_schedule(request: web.Request) -> web.Response:
+    """When weekly backups are made."""
+    vm = request.app[VM]
+    try:
+        vm.backups.set_schedule(await _json(request))
+    except ValueError as err:
+        raise web.HTTPBadRequest(text=str(err)) from err
+    s = vm.backups.schedule
+    _LOG.info("weekly backups %s", f"on: {calendar.day_name[s['day']]} at {s['time']}, {s['timezone'] or 'local time'}"
+              if s["weekly"] else "off")
+    return await backups_get(request)
+
+
+async def backups_create(request: web.Request) -> web.Response:
+    """Start a backup. ``running`` in ``GET /api/backups`` is empty again once it is done."""
+    vm = request.app[VM]
+    if not vm.backups.begin("manual"):
+        raise web.HTTPConflict(text="A backup is already being made")
+    return web.json_response(vm.backups.public(), status=202)
+
+
+async def backup_download(request: web.Request) -> web.StreamResponse:
+    path = request.app[VM].backups.path(request.match_info["name"])
+    if path is None:
+        raise web.HTTPNotFound(text="no such backup")
+    return web.FileResponse(path, headers={"Content-Type": "application/zip", "Cache-Control": "no-store",
+                                           "Content-Disposition": f'attachment; filename="{path.name}"'})
+
+
+async def backup_delete(request: web.Request) -> web.Response:
+    name = request.match_info["name"]
+    if not request.app[VM].backups.delete(name):
+        raise web.HTTPNotFound(text="no such backup")
+    _LOG.info("backup %s deleted", name)
+    return web.Response(status=204)
 
 
 # ── logs ──────────────────────────────────────────────────────────────────
@@ -1823,8 +1881,14 @@ def build_app(vm: GroundControl, token_check: TokenCheck | None = None, mdns: bo
     r.add_post("/api/kiosks/{device_id}/enroll", kiosk_enroll)
     r.add_post("/api/kiosks/{device_id}/enroll_stop", kiosk_enroll_stop)
     r.add_post("/api/kiosks/{device_id}/access", kiosk_access)
+    r.add_delete("/api/kiosks/{device_id}", kiosk_delete)
     r.add_get("/api/settings", settings_get)
     r.add_patch("/api/settings", settings_update)
+    r.add_get("/api/backups", backups_get)
+    r.add_patch("/api/backups", backups_schedule)
+    r.add_post("/api/backups", backups_create)
+    r.add_get("/api/backups/{name}", backup_download)
+    r.add_delete("/api/backups/{name}", backup_delete)
     r.add_get("/api/logs", logs_get)
     r.add_patch("/api/logs", logs_update)
     r.add_get("/api/logs/report", logs_report)
@@ -1841,6 +1905,7 @@ def build_app(vm: GroundControl, token_check: TokenCheck | None = None, mdns: bo
         vm.faces.on_change.append(people_changed)
         if UPDATES in app:
             app[UPDATES].start()
+        vm.backups.start()
         if vm.cfg.supervisor_token:
             await _find_app_path(vm, vm.cfg.supervisor_token)
         if vm.cfg.ha_token and not app[OPEN]:
@@ -1865,6 +1930,7 @@ def build_app(vm: GroundControl, token_check: TokenCheck | None = None, mdns: bo
         await app[LOGIN].close()
         if UPDATES in app:
             await app[UPDATES].close()
+        await vm.backups.close()
         vm.close()
 
     async def revalidate(request: web.Request, response: web.StreamResponse) -> None:

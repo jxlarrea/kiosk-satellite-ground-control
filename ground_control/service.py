@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from .backups import Backups
 from .config import Config
 from .engine import Embedder, malloc_trim
 from .models import (ALIGNER_FILE, ALIGNER_SHA256, ISOLATOR_CPU_FILE, ISOLATOR_CPU_SHA256, ISOLATOR_FILE,
@@ -67,7 +68,15 @@ class GroundControl:
         self.faces = Faces(cfg.data_dir)
         self.at_kiosk: dict[str, str | None] = {}
         """Who Face Recognition says is at each kiosk now, by device id."""
-        self.sessions = SessionStore(cfg.data_dir, keep_days=cfg.keep_days, keep_audio=cfg.keep_audio)
+        self._settings_file = cfg.data_dir / "settings.json"
+        self._settings_lock = threading.Lock()
+        saved = self._saved()
+        self.backups = Backups(cfg.data_dir, saved.get("backup"), lambda schedule: self._save(backup=schedule))
+        self.backups.recover()
+        # With the settings changed in the app: opening the store deletes the sessions past ``keep_days``.
+        self.sessions = SessionStore(cfg.data_dir, keep_days=int(saved.get("keep_days", cfg.keep_days)),
+                                     keep_audio=bool(saved.get("keep_audio", cfg.keep_audio)),
+                                     keep_frames=bool(saved.get("keep_frames", True)))
         self.hub = Hub(cfg.data_dir / "kiosks.json")
         if self.hub.new:
             self.hub.approve_known(self.sessions.list(limit=100000))
@@ -96,13 +105,8 @@ class GroundControl:
             _LOG.info("Vulkan on %s", self._vulkan.name)
             self._vulkan_accurate = self._time_accurate()
         self._embedders: dict[str, Embedder] = {}
-        self._settings_file = cfg.data_dir / "settings.json"
-        saved = self._saved()
         chosen = saved.get("model")
         self.status = Status(model=chosen if chosen in SPEAKER_MODELS else cfg.model)
-        self.sessions.keep_days = int(saved.get("keep_days", cfg.keep_days))
-        self.sessions.keep_audio = bool(saved.get("keep_audio", cfg.keep_audio))
-        self.sessions.keep_frames = bool(saved.get("keep_frames", True))
         self._hand_sensitivity = int(saved.get("hand_sensitivity", HAND_SENSITIVITY))
         self.isolate = bool(saved.get("isolator", False))
         self._isolator = None
@@ -148,10 +152,11 @@ class GroundControl:
             return {}
 
     def _save(self, **values: object) -> None:
-        data = {**self._saved(), **values}
-        tmp = self._settings_file.with_suffix(".part")
-        tmp.write_text(json.dumps(data))
-        tmp.replace(self._settings_file)
+        with self._settings_lock:
+            data = {**self._saved(), **values}
+            tmp = self._settings_file.with_suffix(".part")
+            tmp.write_text(json.dumps(data))
+            tmp.replace(self._settings_file)
 
     @property
     def model(self) -> SpeakerModel:

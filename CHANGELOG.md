@@ -2,6 +2,16 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
+## Unreleased
+
+### Added
+- **Backups.** The new **Settings > Backup** page has weekly backups on the day and time you choose, a **Back up now** button and a list of backups to download or delete. Each backup is a zip with the people, their voices and faces, the kiosks, the settings and the sessions database. The audio and frames of sessions are not included. The last 4 weekly backups are kept and the ones you make by hand stay until you delete them. The sessions database is checked during every backup. If it is damaged, the backup fails, the earlier ones are kept and the Backup page shows the reason. See [Backup and Moving](docs/backup.md).
+- **A damaged sessions database is restored at the start.** Ground Control didn't start with a damaged `sessions.db`. The database is now checked at every start and a damaged one is replaced with the copy from the newest backup. Without a backup, the Sessions page starts empty. The Overview shows when this happened and the damaged file is kept in the data folder.
+- **Delete kiosks.** Each kiosk's page has a **Delete kiosk** button to take a kiosk you no longer use off the list. Its sessions stay until they expire. A deleted kiosk that connects again has to be approved again.
+
+### Fixes
+- **Restarts no longer delete sessions too early.** With **Keep sessions for** set to more than the app's option or the container's `KEEP_DAYS` (7 days by default), every restart still deleted the sessions older than that option.
+
 ## v2026.12.15 - 2026-12-20
 
 ### Changed

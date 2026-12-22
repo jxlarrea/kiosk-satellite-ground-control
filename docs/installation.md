@@ -51,7 +51,7 @@ You can also change the speaker model and session keeping in the app's [Settings
 
 ### Files and Backups
 
-People, voiceprints, faces, kiosks and saved sessions are stored in the app's own folder at `addon_configs/…_kiosk_satellite_ground_control`. You can open it with the Samba share and File editor apps. A Home Assistant backup that includes the app keeps all of it, so a restore brings back everyone's voiceprint and face. See [Backup and Moving](backup.md) to back it up or move it to another machine.
+People, voiceprints, faces, kiosks and saved sessions are stored in the app's own folder at `addon_configs/…_kiosk_satellite_ground_control`. You can open it with the Samba share and File editor apps. A Home Assistant backup that includes the app keeps all of it, so a restore brings back everyone's voiceprint and face. You can also make and download backups in the app under **Settings > Backup**. See [Backup and Moving](backup.md) to back it up or move it to another machine.
 
 ## Docker
 

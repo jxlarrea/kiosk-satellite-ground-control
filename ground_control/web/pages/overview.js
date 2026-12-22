@@ -70,6 +70,7 @@ export async function render() {
       })
     : [h("div", { class: "empty" }, "No sessions yet.")];
 
+  const restored = status.sessions_restored;
   const where = status.on_gpu ? "Running on the GPU" : "Running on the CPU";
   return {
     nodes: [
@@ -84,6 +85,19 @@ export async function render() {
               h("div", { class: "rd" }, "To update, pull the new image and recreate the container.")),
             h("a", { class: "btn out sm", href: status.update.changelog_url, target: "_blank", rel: "noopener" }, "What's new"),
             h("a", { class: "btn out sm", href: status.update.repo_url, target: "_blank", rel: "noopener" }, icon("github", 18), "GitHub"))) : null,
+        restored ? h("div", { class: "card", style: { marginBottom: "16px" } },
+          h("div", { class: "row nowrap" },
+            h("span", { class: "ico" }, icon("backup", 24)),
+            h("div", { class: "grow" }, h("div", { class: "rt" }, "The sessions database was damaged"),
+              h("div", { class: "rd" }, `${restored.backup
+                ? `It was restored from the backup made on ${new Date(restored.backup * 1000).toLocaleString([], { month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}. Sessions saved after that are gone from the Sessions page.`
+                : "There was no backup to restore, so the Sessions page starts empty."} People, kiosks and settings are not affected. The damaged file was kept in the data folder.`)))) : null,
+        status.backup_error ? h("div", { class: "card", style: { marginBottom: "16px" } },
+          h("a", { class: "row nowrap", href: "#/settings/backup" },
+            h("span", { class: "ico" }, icon("backup", 24)),
+            h("div", { class: "grow" }, h("div", { class: "rt" }, "The last backup failed"),
+              h("div", { class: "rd" }, status.backup_error.text)),
+            chip("Review", "c-warn"))) : null,
         waiting.length ? h("div", { class: "card", style: { marginBottom: "16px" } },
           ...waiting.map((k) => h("a", { class: "row nowrap", href: `#/kiosks/${encodeURIComponent(k.device_id)}` },
             h("span", { class: "ico" }, icon("screen", 24)),

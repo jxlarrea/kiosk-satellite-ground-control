@@ -3,7 +3,7 @@
 // under it, then a card of rows.
 import { api, loggedIn, logOut } from "../api.js";
 import { shell } from "../app.js";
-import { ask, chip, h, icon, pageHead, section, toast, toggle } from "../ui.js";
+import { ask, chip, clock, h, icon, pageHead, section, toast, toggle } from "../ui.js";
 
 const TEMPLATE = [
   "{%- if llm_context.device_id %}",
@@ -14,10 +14,13 @@ const TEMPLATE = [
   "{%- endif %}",
 ].join("\n");
 
+const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
 const AREAS = [
   ["voice-match", "Voice Match", "mark", "Recognition, Trimming, Wake Word Aligner and Isolation"],
   ["vision-match", "Vision Match", "eye", "Face Detection, Hand Gestures and Face Recognition"],
   ["general", "General", "tune", "Engine, sessions, agents and kiosks"],
+  ["backup", "Backup", "backup", "Weekly backups and downloads"],
 ];
 
 async function copy(text) {
@@ -89,6 +92,7 @@ export async function render({ area } = {}) {
   const current = AREAS.some(([key]) => key === area) ? area : "voice-match";
   const s = await api("api/settings");
   const runsOn = (what) => runsOnText(s, what);
+  const b = current === "backup" ? await api("api/backups") : null;
   let poll = null;
 
   const save = async (body) => {
@@ -314,7 +318,123 @@ export async function render({ area } = {}) {
         h("button", { class: "btn out sm", onclick: logOut }, "Sign out"))) : null,
   ];
 
-  const content = { "voice-match": voiceMatch, "vision-match": visionMatch, general }[current]();
+  // ── Backup ───────────────────────────────────────────────────────────────
+
+  const backup = () => {
+    let state = b;
+    const next = h("span", { class: "val" });
+    const zone = h("div", { class: "rd" });
+    const day = h("select", { class: "fld", id: "bday" }, DAYS.map((label, i) => h("option", { value: i }, label)));
+    const at = h("input", { class: "fld", id: "btime", type: "time", required: true });
+    const weekly = toggle(b.schedule.weekly, "Weekly backup", (v) => schedule({ weekly: v }));
+    const now = h("button", { class: "btn fill sm" }, "Back up now");
+    const problem = h("div", { class: "hint warn" });
+    const list = h("div", { class: "card" });
+
+    const draw = () => {
+      const s2 = state.schedule;
+      weekly.setAttribute("aria-checked", String(s2.weekly));
+      day.value = String(s2.day);
+      at.value = s2.time;
+      zone.textContent = s2.timezone ? `Time zone: ${s2.timezone.replaceAll("_", " ")}.` : "";
+      next.textContent = state.next ? new Date(state.next * 1000).toLocaleString([],
+        { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "Off";
+      now.disabled = !!state.running;
+      now.textContent = state.running ? "Backing up" : "Back up now";
+      problem.style.display = state.error ? "" : "none";
+      problem.replaceChildren(...(state.error ? [icon("warn", 18), `${clock(state.error.at)}: ${state.error.text}`] : []));
+      list.replaceChildren(...(state.backups.length ? state.backups.map(saved)
+        : [h("div", { class: "empty" }, "No backups yet.")]));
+    };
+
+    const schedule = async (change) => {
+      try {
+        // The day and time are meant in this browser's time zone. The service's own is often UTC.
+        state = await api("api/backups", { method: "PATCH", json: {
+          ...change, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || null } });
+        toast("Saved");
+      } catch (err) { toast(err.message); }
+      draw();
+    };
+    day.addEventListener("change", () => schedule({ day: Number(day.value) }));
+    // A time field reports every digit typed: save once it is left.
+    at.addEventListener("blur", () => {
+      if (!at.value) at.value = state.schedule.time;
+      else if (at.value !== state.schedule.time) schedule({ time: at.value });
+    });
+
+    const watch = () => {
+      clearInterval(poll);
+      poll = setInterval(async () => {
+        try { state = await api("api/backups"); } catch { return; /* the service is restarting */ }
+        if (state.running) return;
+        clearInterval(poll);
+        draw();
+        toast(state.error ? "The backup failed" : "Backup done");
+      }, 1000);
+    };
+    now.addEventListener("click", async () => {
+      now.disabled = true;
+      try {
+        state = await api("api/backups", { method: "POST" });
+        watch();
+      } catch (err) { toast(err.message); }
+      draw();
+    });
+
+    const saved = (f) => {
+      const path = `api/backups/${encodeURIComponent(f.name)}`;
+      const when = new Date(f.created * 1000).toLocaleString([],
+        { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+      const get = h("button", { class: "ib", "aria-label": `Download the backup from ${when}`, title: "Download" }, icon("download"));
+      get.addEventListener("click", async () => {
+        get.disabled = true;
+        try {
+          const url = URL.createObjectURL(await (await api(path)).blob());
+          const a = h("a", { href: url, download: f.name });
+          document.body.append(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 10000);
+        } catch (err) { toast(`Couldn't download the backup: ${err.message}`); }
+        get.disabled = false;
+      });
+      const remove = h("button", { class: "ib", "aria-label": `Delete the backup from ${when}`, title: "Delete" }, icon("trash", 20));
+      remove.addEventListener("click", async () => {
+        if (!await ask({ title: "Delete this backup?", text: `The backup from ${when} is deleted from Ground Control. Copies you downloaded are not affected.`, ok: "Delete", danger: true })) return;
+        try {
+          await api(path, { method: "DELETE" });
+          state = await api("api/backups");
+          draw();
+        } catch (err) { toast(err.message); }
+      });
+      return h("div", { class: "row nowrap" },
+        h("div", { class: "grow" }, h("div", { class: "rt" }, when),
+          h("div", { class: "rd" }, `${f.kind === "weekly" ? "Weekly" : "Made by hand"}, ${size(f.bytes)}`)),
+        h("span", { class: "cell" }, get, remove));
+    };
+
+    draw();
+    if (state.running) watch();
+    return [
+      section("Weekly backup", "A backup is made on the same day every week. If Ground Control is off at that time, the backup is made when it starts again."),
+      h("div", { class: "card" },
+        row("Back up every week", `The last ${b.keep_weekly} weekly backups are kept. Older ones are deleted.`, weekly),
+        h("div", { class: "row" },
+          h("div", { class: "grow" }, h("div", { class: "rt" }, "Day and time"), zone),
+          h("span", { class: "cell" },
+            h("label", { class: "sr", for: "bday" }, "Day"), day, h("label", { class: "sr", for: "btime" }, "Time"), at)),
+        row("Next backup", "Shown in this browser's time.", next)),
+
+      section("Backups", "Each backup is a zip with the people, their voices and faces, the kiosks, the settings and the sessions database. The audio and frames of sessions are not included.", now),
+      problem,
+      list,
+      h("div", { class: "hint", style: { paddingTop: "14px" } }, icon("info", 18),
+        "Backups are saved in the backups folder of Ground Control's data folder. Download one to keep a copy somewhere else. Backups you make by hand are kept until you delete them."),
+    ];
+  };
+
+  const content = { "voice-match": voiceMatch, "vision-match": visionMatch, general, backup }[current]();
   return {
     nodes: [
       shell("settings"),

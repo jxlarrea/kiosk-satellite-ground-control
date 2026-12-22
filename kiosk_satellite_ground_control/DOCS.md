@@ -38,7 +38,7 @@ With **Isolation** on in the panel, under **Settings > Voice Match**, the comman
 
 ## Files and backups
 
-People, voiceprints, kiosks and saved sessions are in the app's folder, `addon_configs/…_kiosk_satellite_ground_control`, which the Samba share and File editor apps show. A Home Assistant backup that includes this app keeps all of it, so a restore brings back everyone's voiceprint.
+People, voiceprints, kiosks and saved sessions are in the app's folder, `addon_configs/…_kiosk_satellite_ground_control`, which the Samba share and File editor apps show. A Home Assistant backup that includes this app keeps all of it, so a restore brings back everyone's voiceprint. You can also make and download backups in the app under **Settings > Backup**.
 
 ## Reporting an issue
 

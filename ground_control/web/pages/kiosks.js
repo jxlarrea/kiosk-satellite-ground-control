@@ -313,6 +313,22 @@ async function detail(kiosk, people, status, onKiosk) {
     if (yes !== null) setAccess(kiosk, "declined");
   };
 
+  const remove = async () => {
+    const yes = await ask({ title: `Delete ${kiosk.name}?`, ok: "Delete", danger: true,
+      text: `Its approval and look counts are deleted. Its sessions stay on the Sessions page until they expire. ${kiosk.connected
+        ? "This kiosk is connected, so it will show up here again as waiting for approval. To prevent that, turn off Enable Ground Control on the kiosk first."
+        : "If it connects again, it will have to be approved again."}` });
+    if (yes === null) return;
+    try {
+      await api(`api/kiosks/${encodeURIComponent(device)}`, { method: "DELETE" });
+      toast(`${kiosk.name} deleted`);
+      if (location.hash === "#/kiosks") again();
+      else location.hash = "#/kiosks";
+    } catch (err) {
+      toast(`Couldn't delete ${kiosk.name}: ${err.message}`);
+    }
+  };
+
   const node = h("section", { class: "right", "aria-label": kiosk.name },
     kiosk.access !== "approved" ? accessCard(kiosk) : null,
     h("div", { class: "card" },
@@ -345,7 +361,8 @@ async function detail(kiosk, people, status, onKiosk) {
     log,
     section("Recent sessions", null, h("a", { class: "txtlink", href: "#/sessions" }, "All sessions")),
     h("div", { class: "card" }, recent),
-    kiosk.access === "approved" ? h("div", { style: { display: "flex", justifyContent: "flex-end", marginTop: "16px" } },
-      h("button", { class: "btn danger sm", onclick: removeAccess }, "Remove access")) : null);
+    h("div", { style: { display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "16px" } },
+      kiosk.access === "approved" ? h("button", { class: "btn danger sm", onclick: removeAccess }, "Remove access") : null,
+      h("button", { class: "btn out danger sm", onclick: remove }, "Delete kiosk")));
   return { node, cleanup: () => { events.close(); clearInterval(seeTimer); } };
 }

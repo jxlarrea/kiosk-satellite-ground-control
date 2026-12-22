@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -39,6 +40,7 @@ CONTINUE_WITHIN_S = 900.0
 """A follow-up joins a session from the same kiosk at most this long after it started."""
 _SUMMED = ("audio_s", "turns", "released_s", "dropped_s", "checks", "cpu_ms", "wall_ms")
 _AUDIO = ("raw", "clean", "wake")
+_FILE = re.compile(r"^([0-9a-f]{18})\.(?:(?:raw|clean|wake)\.wav|f\d+\.jpg)$")
 _seq_lock = threading.Lock()
 _last = [0]
 
@@ -155,6 +157,7 @@ class SessionStore:
         self._db.executescript(_SCHEMA)
         self._import_json()
         self.prune()
+        self._prune_files()
 
     # ── writing ───────────────────────────────────────────────────────────
 
@@ -497,6 +500,10 @@ class SessionStore:
                 out.setdefault(d, []).append({"day": day, "looks": looks, "empty": empty, "sessions": sessions})
         return out
 
+    def forget_looks(self, device_id: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM vision_days WHERE device_id = ?", (device_id,))
+
     def prune(self) -> None:
         with self._lock:
             self._db.execute("DELETE FROM vision_days WHERE day < ?",
@@ -510,6 +517,15 @@ class SessionStore:
                     "SELECT id FROM sessions WHERE kind = ? ORDER BY id DESC LIMIT -1 OFFSET ?", (kind, cap))]
             for sid in set(old):
                 self.delete(sid)
+
+    def _prune_files(self) -> None:
+        """Expired files that no session has, as after an earlier database was restored."""
+        cutoff = time.time() - self.keep_days * 86400
+        known = set(self._ids())
+        for path in self.dir.iterdir():
+            m = _FILE.match(path.name)
+            if m and m.group(1) not in known and (id_time(m.group(1)) or cutoff) < cutoff:
+                path.unlink(missing_ok=True)
 
     def close(self) -> None:
         with self._lock:

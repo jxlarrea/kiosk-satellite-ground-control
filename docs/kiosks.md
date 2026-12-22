@@ -14,6 +14,8 @@ Until it is approved, a kiosk gets no names, voices or faces and can't use Voice
 
 **Remove access** on an approved kiosk takes it back to waiting for approval. It stops using Voice Match and Vision Match until you approve it again.
 
+**Delete kiosk** takes a kiosk you no longer use off the list and deletes its approval and look counts. Its sessions stay on the Sessions page until they expire. If the kiosk connects again, it shows up as **Waiting for approval**. To keep a kiosk that is still in use off the list, turn off **Enable Ground Control** on it before you delete it.
+
 See [Ground Control](https://github.com/jxlarrea/kiosk-satellite/blob/main/docs/ground-control.md) in the Kiosk Satellite docs for the kiosk's side and every status.
 
 ## Kiosks on Another Network

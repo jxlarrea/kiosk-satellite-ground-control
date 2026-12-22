@@ -2,11 +2,12 @@
 
 Navigate to **Settings** in the Ground Control app.
 
-Settings has three areas. Pick one from the list on the left:
+Settings has four areas. Pick one from the list on the left:
 
 - **Voice Match:** Recognition, Trimming, the Wake Word Aligner and Isolation. See [Voice Match](voice-match.md#settings).
 - **Vision Match:** the vision models, Hand sensitivity, Face Recognition and the frames kept with vision sessions. See [Vision Match](vision-match.md#settings).
 - **General:** the engine, sessions, conversation agents and kiosks.
+- **Backup:** weekly backups, backups on demand and downloads. See [Backup](#backup).
 
 Changes are saved right away and take precedence over the app's options or the container's environment variables.
 
@@ -26,6 +27,19 @@ Changes are saved right away and take precedence over the app's options or the c
 | Address | | The address to enter in Kiosk Satellite for a kiosk on another network. See [Kiosks on Another Network](kiosks.md#kiosks-on-another-network). |
 | **This browser** | | |
 | Signed in with Home Assistant | | **Sign out** ends this browser's Home Assistant sign-in. This only shows when the web app runs on its own instead of as a Home Assistant app. |
+
+## Backup
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Weekly backup** | | |
+| Back up every week | off | Makes a backup every week. The last 4 are kept. |
+| Day and time | Sunday at 3:00 AM | When the weekly backup is made. The time zone is taken from the browser you set it in. |
+| Next backup | | When the next weekly backup is made. |
+| **Backups** | | |
+| Back up now | | Makes a backup right away. It is kept until you delete it. |
+
+Each backup in the list can be downloaded or deleted. See [Backup and Moving](backup.md) for what a backup holds and how to restore one.
 
 ## Conversation Agents
 

@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from aiohttp import web
+from aiohttp import WSCloseCode, web
 
 _LOG = logging.getLogger(__name__)
 
@@ -64,6 +64,7 @@ class Hub:
     def __init__(self, path: Path | None = None) -> None:
         self.kiosks: dict[str, Kiosk] = {}
         self._listeners: set[web.WebSocketResponse] = set()
+        self._closing: asyncio.Task[bool] | None = None
         self._path = path
         self.new = path is None or not path.is_file()
         """No ``kiosks.json`` yet: the service approves the kiosks it already knows."""
@@ -143,6 +144,19 @@ class Hub:
             k._ticket = None
         self.save()
         self.publish({"type": "kiosk", **k.public()})
+        return k
+
+    def remove(self, device_id: str) -> Kiosk | None:
+        """Forget a kiosk and end its socket. One that connects again is new here and waits for approval."""
+        k = self.kiosks.pop(device_id, None)
+        if k is None:
+            return None
+        self.save()
+        ws, k._ws, k._ticket = k._ws, None, None
+        if ws is not None and not ws.closed:
+            # Not waited for: a kiosk that dropped off the network takes 10 seconds to give up on.
+            self._closing = asyncio.get_running_loop().create_task(
+                ws.close(code=WSCloseCode.GOING_AWAY, message=b"removed"))
         return k
 
     def approve_known(self, sessions: list[dict[str, Any]]) -> None:

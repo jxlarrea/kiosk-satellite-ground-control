@@ -150,3 +150,35 @@ def test_kiosks_that_sent_sessions_are_approved_on_the_first_start(cfg):
         assert json.loads((cfg.data_dir / "kiosks.json").read_text())["kitchen"]["access"] == "approved"
     finally:
         vm.close()
+
+
+async def test_a_deleted_kiosk_is_forgotten_and_waits_for_approval_if_it_returns(client, cfg):
+    vm = client.app[VM]
+    kiosk = await client.ws_connect("/api/kiosk")
+    await hello(kiosk, name="Kitchen")
+    await receive(kiosk, "pending")
+    await client.post("/api/kiosks/k1/access", json={"access": "approved"}, headers=GOOD)
+    ticket = (await receive(kiosk, "ticket"))["ticket"]
+    await receive(kiosk, "people")
+    vm.sessions.add_looks("k1", {"looks": 3})
+    vm.sessions.add_looks("k2", {"looks": 5})
+    vm.sessions.save({"device_id": "k1", "device_name": "Kitchen", "stats": {}})
+
+    assert (await client.delete("/api/kiosks/k1")).status == 401
+    await kiosk.send_json({"type": "settings", "enroll": True})  # on its way while the kiosk is deleted
+    assert (await client.delete("/api/kiosks/k1", headers=GOOD)).status == 204
+    # Its socket ends with a code Kiosk Satellite connects again after.
+    msg = await kiosk.receive(timeout=5)
+    assert msg.type == WSMsgType.CLOSE and msg.data == 1001
+    assert (await (await client.get("/api/kiosks", headers=GOOD)).json())["kiosks"] == []
+    assert "k1" not in Hub(cfg.data_dir / "kiosks.json").kiosks
+    assert list(vm.sessions.looks()) == ["k2"] and vm.sessions.count(device_id="k1") == 1
+    assert (await client.delete("/api/kiosks/k1", headers=GOOD)).status == 404
+    ws = await client.ws_connect("/api/session")
+    await ws.send_json({"type": "start", "token": "good", "ticket": ticket, "device_id": "k1"})
+    await closed_with(ws, "not_approved")
+
+    kiosk = await client.ws_connect("/api/kiosk")
+    await hello(kiosk, name="Kitchen")
+    await receive(kiosk, "pending")
+    assert vm.hub.kiosks["k1"].access == "pending" and vm.hub.kiosks["k1"].connected
