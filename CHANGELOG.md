@@ -2,7 +2,7 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
-## Unreleased
+## v2026.12.16 - 2026-12-22
 
 ### Added
 - **Backups.** The new **Settings > Backup** page has weekly backups on the day and time you choose, a **Back up now** button and a list of backups to download or delete. Each backup is a zip with the people, their voices and faces, the kiosks, the settings and the sessions database. The audio and frames of sessions are not included. The last 4 weekly backups are kept and the ones you make by hand stay until you delete them. The sessions database is checked during every backup. If it is damaged, the backup fails, the earlier ones are kept and the Backup page shows the reason. See [Backup and Moving](docs/backup.md).
