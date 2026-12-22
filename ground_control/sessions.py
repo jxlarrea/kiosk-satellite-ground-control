@@ -99,6 +99,8 @@ def listing(record: dict[str, Any]) -> dict[str, Any]:
                     "round_trip_ms": ((stats.get("ms") or {}).get("round_trip") or {}).get("p50"),
                     "ground_control_ms": ((stats.get("ms") or {}).get("ground_control") or {}).get("p50"),
                     "frames": len(record.get("frames") or []), "model": record.get("model")})
+        if record.get("live"):
+            out["live"] = True
         return out
     out.update({"mode": record.get("mode"), "policy": record.get("policy"),
                 "speaker": stats.get("speaker"), "end": stats.get("end"),
@@ -368,7 +370,7 @@ class SessionStore:
             sql.append("outcome IN ('rejected', 'false_positive')")
         if q:
             sql.append("(COALESCE(device_name, device_id, '') || ' ' || COALESCE(speaker_name, "
-                       "CASE WHEN kind = 'voice' THEN 'unknown' ELSE 'vision' END)) LIKE ?")
+                       "CASE WHEN kind = 'voice' THEN 'unknown' ELSE 'vision' END) || ' ' || listing) LIKE ?")
             args.append(f"%{q}%")
         if since is not None:
             sql.append("started >= ?")

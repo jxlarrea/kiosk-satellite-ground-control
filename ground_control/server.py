@@ -17,6 +17,7 @@ import logging
 import math
 import re
 import time
+from collections import deque
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -35,7 +36,7 @@ from .login import HomeAssistantLogin, LoginError
 from .pictures import Pictures
 from .suggestions import Suggestions
 from .service import GroundControl
-from .sessions import SentAudio, new_id, without_padding
+from .sessions import SentAudio, listing, new_id, without_padding
 from .updates import UpdateCheck
 from .faces import Recognizer
 from .vision_sessions import VisionTracker
@@ -178,8 +179,9 @@ def _features(value: Any) -> dict[str, Any] | None:
         return None
     out: dict[str, Any] = {k: value[k] is True for k in
                            ("voice_match", "trimming", "isolation", "wake_word_aligner", "speaker_sensor", "show_speaker",
-                            "vision_match", "face_detection", "hand_gestures", "face_recognition",
-                            "dismiss_on_face", "postpone_on_face", "face_confirms_voice") if k in value}
+                            "vision_match", "face_detection", "hand_gestures", "air_swipes", "compass_air_swipe",
+                            "face_recognition", "dismiss_on_face", "postpone_on_face", "face_confirms_voice")
+                           if k in value}
     gestures = value.get("finger_gestures")
     if isinstance(gestures, int) and not isinstance(gestures, bool) and 0 <= gestures <= 100:
         out["finger_gestures"] = gestures
@@ -732,12 +734,37 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
 _LIST_FILTERS = ("kind", "device_id", "device", "person", "show", "q")
 
 
+def _live_vision_tracker(vm: GroundControl, sid: str) -> VisionTracker | None:
+    for tr in tuple(vm.vision_trackers):
+        if tr.current is not None and tr.current.id == sid:
+            return tr
+    return None
+
+
+def _live_vision_matches(rec: dict[str, Any], filters: dict[str, str], since: float | None) -> bool:
+    if filters.get("kind") == "voice" or filters.get("show") or filters.get("person"):
+        return False
+    if filters.get("device_id") and rec.get("device_id") != filters["device_id"]:
+        return False
+    dev = rec.get("device_name") or rec.get("device_id") or ""
+    if filters.get("device") and dev != filters["device"]:
+        return False
+    if since is not None and (rec.get("started") or 0) < since:
+        return False
+    if filters.get("q"):
+        needle = filters["q"].lower()
+        hay = f"{dev} vision {' '.join(rec.get('summary') or [])}".lower()
+        if needle not in hay:
+            return False
+    return True
+
+
 async def sessions_list(request: web.Request) -> web.Response:
     """A page of the Sessions list, newest first, with how many match in all.
 
     Filters: ``kind`` (voice or vision), ``device_id``, ``device`` (a kiosk by
     the name the list shows), ``person`` (a person's id or ``unknown``),
-    ``show`` (``cut`` or ``rej``), ``q`` (text in the kiosk or speaker) and
+    ``show`` (``cut`` or ``rej``), ``q`` (text in the kiosk, speaker or summary) and
     ``since`` (seconds since the epoch)."""
     vm = request.app[VM]
     q = request.query
@@ -751,10 +778,30 @@ async def sessions_list(request: web.Request) -> web.Response:
     if filters.get("kind") not in (None, "voice", "vision"):
         raise web.HTTPBadRequest(text="kind must be voice or vision")
 
+    live_snaps = [
+        snap for tr in tuple(vm.vision_trackers)
+        if (snap := tr.snapshot()) is not None and _live_vision_matches(snap, filters, since)
+    ]
+    live_snaps.sort(key=lambda r: r.get("started") or 0, reverse=True)
+    live_listings = [listing(snap) for snap in live_snaps]
+    live_kiosks = {
+        k for tr in tuple(vm.vision_trackers)
+        if tr.current is not None and (k := (tr.device_name or tr.device_id))
+    }
+
     def page() -> dict[str, Any]:
-        return {"sessions": vm.sessions.list(limit, offset=offset, since=since, **filters),
-                "total": vm.sessions.count(since=since, **filters), "offset": offset,
-                "kiosks": vm.sessions.kiosks()}
+        db_total = vm.sessions.count(since=since, **filters)
+        active = [item for item in live_listings if vm.sessions.get(item["id"]) is None]
+        n_live = len(active)
+        if offset < n_live:
+            head = active[offset:offset + limit]
+            rem = limit - len(head)
+            tail = vm.sessions.list(rem, offset=0, since=since, **filters) if rem > 0 else []
+            rows = head + [r for r in tail if all(h["id"] != r["id"] for h in head)]
+        else:
+            rows = vm.sessions.list(limit, offset=offset - n_live, since=since, **filters)
+        kiosks = sorted(set(vm.sessions.kiosks()) | live_kiosks)
+        return {"sessions": rows, "total": db_total + n_live, "offset": offset, "kiosks": kiosks}
 
     return web.json_response(await vm.run(page))
 
@@ -770,7 +817,12 @@ async def sessions_counts(request: web.Request) -> web.Response:
 
 
 async def session_get(request: web.Request) -> web.Response:
-    record = request.app[VM].sessions.get(request.match_info["sid"])
+    vm = request.app[VM]
+    sid = request.match_info["sid"]
+    record = vm.sessions.get(sid)
+    if record is None:
+        tr = _live_vision_tracker(vm, sid)
+        record = tr.snapshot() if tr is not None else None
     if record is None:
         raise web.HTTPNotFound(text="no such session")
     return web.json_response(record)
@@ -801,10 +853,20 @@ async def session_audio(request: web.Request) -> web.StreamResponse:
 
 
 async def session_frame(request: web.Request) -> web.StreamResponse:
-    path = request.app[VM].sessions.frame_path(request.match_info["sid"], request.match_info["n"])
-    if path is None:
+    vm = request.app[VM]
+    sid, raw_n = request.match_info["sid"], request.match_info["n"]
+    path = vm.sessions.frame_path(sid, raw_n)
+    if path is not None:
+        return web.FileResponse(path, headers={"Content-Type": "image/jpeg", "Cache-Control": "private, max-age=3600"})
+    try:
+        n = int(raw_n)
+    except ValueError:
+        n = -1
+    tr = _live_vision_tracker(vm, sid) if n >= 0 else None
+    jpeg = tr.frame_bytes(sid, n) if tr is not None else None
+    if jpeg is None:
         raise web.HTTPNotFound(text="no such frame")
-    return web.FileResponse(path, headers={"Content-Type": "image/jpeg", "Cache-Control": "private, max-age=3600"})
+    return web.Response(body=jpeg, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 async def frames_stats(request: web.Request) -> web.Response:
@@ -834,7 +896,8 @@ async def vision_looks(request: web.Request) -> web.Response:
 SESSION_FILES = (("raw", "as-heard.wav"), ("clean", "sent-to-assistant.wav"), ("wake", "wake-word.wav"))
 
 
-def _session_zip(vm: GroundControl, record: dict[str, Any]) -> bytes:
+def _session_zip(vm: GroundControl, record: dict[str, Any],
+                 live_frames: dict[int, bytes] | None = None) -> bytes:
     """Everything about one session for an issue report: its audio or frames,
     its record and the service's details with the log lines from while it ran."""
     import io
@@ -843,7 +906,7 @@ def _session_zip(vm: GroundControl, record: dict[str, Any]) -> bytes:
     sid = record["id"]
     start = float(record.get("started") or 0.0) - 2.0
     # The record is written when its last turn ends, follow-ups included.
-    end = (vm.sessions.saved_at(sid) or record.get("saved_at") or start) + 5.0
+    end = (vm.sessions.saved_at(sid) or record.get("saved_at") or time.time()) + 5.0
     lines = [log_line(e) for e in LOGS.since(0, "DEBUG") if start <= e["t"] <= end]
     text = [*_report_header(vm), "", f"Session {sid}, log lines from while it ran:" if lines
             else f"Session {sid}: the log from while it ran is gone (the service restarted since).", *lines]
@@ -856,19 +919,34 @@ def _session_zip(vm: GroundControl, record: dict[str, Any]) -> bytes:
             if path is not None:
                 z.write(path, name)
         for frame in record.get("frames") or []:
+            fn = int(frame["n"])
+            fname = f"frames/look-{fn:04d}-{frame.get('reason', 'look')}.jpg"
             path = vm.sessions.frame_path(sid, frame.get("n"))
             if path is not None:
-                z.write(path, f"frames/look-{int(frame['n']):04d}-{frame.get('reason', 'look')}.jpg")
+                z.write(path, fname)
+            elif live_frames and fn in live_frames:
+                z.writestr(fname, live_frames[fn])
     return buf.getvalue()
 
 
 async def session_download(request: web.Request) -> web.Response:
     """One zip with the session's audio or frames, its record and the log from while it ran."""
     vm = request.app[VM]
-    record = vm.sessions.get(request.match_info["sid"])
+    sid = request.match_info["sid"]
+    record = vm.sessions.get(sid)
+    live_frames: dict[int, bytes] | None = None
+    if record is None:
+        tr = _live_vision_tracker(vm, sid)
+        if tr is not None:
+            record = tr.snapshot()
+            if record is not None:
+                live_frames = {
+                    int(f["n"]): b for f in record.get("frames") or []
+                    if (b := tr.frame_bytes(sid, int(f["n"]))) is not None
+                }
     if record is None:
         raise web.HTTPNotFound(text="no such session")
-    body = await vm.run(_session_zip, vm, record)
+    body = await vm.run(_session_zip, vm, record, live_frames)
     return web.Response(body=body, content_type="application/zip",
                         headers={"Content-Disposition": f'attachment; filename="ground-control-session-{record["id"]}.zip"'})
 
@@ -914,7 +992,9 @@ def _passage(value: Any) -> list[str] | None:
 
 # ── vision ────────────────────────────────────────────────────────────────
 
-VISION_WANTS = ("face", "hands")
+DEFAULT_VISION_WANTS = ("face", "hands")
+VISION_WANTS = ("face", "hands", "swipes")
+MAX_SWIPE_QUEUE = 10
 
 
 def _vision_want(value: Any, default: tuple[str, ...]) -> tuple[str, ...] | None:
@@ -943,10 +1023,14 @@ async def vision_ws(request: web.Request) -> web.WebSocketResponse:
     ws, start = await _kiosk_start(request)
     if start is None:
         return ws
-    want = _vision_want(start.get("want"), VISION_WANTS)
+    want = _vision_want(start.get("want"), DEFAULT_VISION_WANTS)
     if want is None:
         await ws.close(code=4400, message=b"bad want")
         return ws
+    if start.get("swipes") is True and "swipes" not in want:
+        want = (*want, "swipes")
+    frame_default = tuple(w for w in want if w != "swipes") or want
+    swipes_on = "swipes" in want
     vision = await vm.run(vm.vision)
     if vision is None:
         await _refuse(request, ws, "vision_unavailable", vm.settings().get("vision_error") or "no vision models",
@@ -960,8 +1044,11 @@ async def vision_ws(request: web.Request) -> web.WebSocketResponse:
     _LOG.info("vision from %s: %s%s%s", who, " and ".join(want), " with Face Recognition" if recognize else "",
               " and a face light" if light else "")
     await ws.send_json({"type": "ready", "model": vision.label, "models": vision.keys, "want": list(want),
-                        "max_looks": vision.max_looks, "recognize": recognize, "light": light})
+                        "max_looks": vision.max_looks, "recognize": recognize, "light": light,
+                        **({"swipes": True} if swipes_on else {})})
     waiting: dict[str, Any] | None = None
+    swipe_queue: deque[dict[str, Any]] = deque()
+    swipe_session = vision.new_swipe_session() if swipes_on and hasattr(vision, "new_swipe_session") else None
     wake = asyncio.Event()
     looks = 0
     loop = asyncio.get_running_loop()
@@ -980,6 +1067,7 @@ async def vision_ws(request: web.Request) -> web.WebSocketResponse:
     tracker = VisionTracker(device_id, kiosk.name if kiosk else start.get("device_name"), vision.label,
                             vision.on_gpu, keep_frames=lambda: vm.sessions.keep_frames, save=save,
                             publish=vm.hub.publish, models=vision.keys if vision.label == "mixed" else None)
+    vm.vision_trackers.add(tracker)
 
     # Face Recognition: who is in front of this kiosk, over its face looks.
     rec = Recognizer(vm.face_threshold)
@@ -1037,16 +1125,31 @@ async def vision_ws(request: web.Request) -> web.WebSocketResponse:
     async def worker() -> None:
         nonlocal waiting, looks
         while True:
-            await wake.wait()
-            wake.clear()
-            job, waiting = waiting, None
-            if job is None:
+            if not swipe_queue and waiting is None:
+                await wake.wait()
+                wake.clear()
+            if swipe_queue:
+                job = swipe_queue.popleft()
+            elif waiting is not None:
+                job, waiting = waiting, None
+            else:
                 continue
             now = time.time()
             ids, _ = faceprints() if recognize else ([], None)
-            embed = recognize and bool(ids) and "face" in job["want"] and rec.wants(now)
+            is_swipe = "swipes" in job["want"]
+            embed = recognize and bool(ids) and ("face" in job["want"] or is_swipe) and rec.wants(now)
             try:
-                look = await vm.run(vision.look, job["jpeg"], job["rotation"], job["want"], embed, vm.hand_min_size)
+                if is_swipe and swipe_session is not None:
+                    look = await vm.run(
+                        lambda j=job, e=embed: vision.swipe_look(
+                            swipe_session, j["jpeg"], j["rotation"],
+                            burst_start=j["burst_start"], prewake=j["prewake"], mirror=j["mirror"],
+                            sensitivity=j["sensitivity"], require_looking=j["require_looking"],
+                            recognize=e,
+                        )
+                    )
+                else:
+                    look = await vm.run(vision.look, job["jpeg"], job["rotation"], job["want"], embed, vm.hand_min_size)
             except ValueError as err:
                 tracker.lost("failed")
                 if not ws.closed:
@@ -1058,12 +1161,22 @@ async def vision_ws(request: web.Request) -> web.WebSocketResponse:
                 if not ws.closed:
                     await ws.send_json({"type": "error", "id": job["id"], "code": "look_failed"})
                 continue
+            if not is_swipe and swipe_session is not None:
+                if look.faces is not None:
+                    swipe_session.note_faces(look.faces, now)
+                if look.hand is not None:
+                    swipe_session.note_hand(look.hand, now)
             looks += 1
             result: dict[str, Any] = {"type": "result", "id": job["id"], "ms": look.ms}
-            if look.faces is not None:
+            if look.faces is not None and ("face" in job["want"] or is_swipe):
                 result["faces"] = look.faces
             if "hands" in job["want"]:
                 result["hand"] = look.hand
+            if is_swipe:
+                if getattr(look, "air_swipe", None) is not None:
+                    result["air_swipe"] = look.air_swipe
+                if getattr(look, "swipe_snooze", False):
+                    result["snooze"] = True
             if recognize and look.faces is not None:
                 facing = sorted((f["box"] for f in look.faces if f["frontal"]), key=lambda b: -b[2])
                 if facing:
@@ -1084,9 +1197,14 @@ async def vision_ws(request: web.Request) -> web.WebSocketResponse:
             _LOG.debug("vision %s frame %s: %s", who, job["id"], result)
             if not ws.closed:
                 await ws.send_json(result)
-            tracker.look(job["id"], job["want"], look.faces, look.hand if "hands" in job["want"] else None,
-                         look.ms, job["jpeg"], rotation=job["rotation"], encode_ms=job.get("encode_ms"),
-                         rtt_ms=job.get("rtt_ms"))
+            tracker.look(
+                job["id"], job["want"], look.faces,
+                look.hand if ("hands" in job["want"] or is_swipe) else None,
+                look.ms, job["jpeg"], rotation=job["rotation"], encode_ms=job.get("encode_ms"),
+                rtt_ms=job.get("rtt_ms"), air_swipe=getattr(look, "air_swipe", None),
+                swipe_crops=getattr(look, "swipe_crops", None),
+                prewake=job.get("prewake", False), burst_start=job.get("burst_start", False),
+            )
 
     task = asyncio.create_task(worker())
     ticking = asyncio.create_task(ticker())
@@ -1105,22 +1223,41 @@ async def vision_ws(request: web.Request) -> web.WebSocketResponse:
                     continue
                 if data.get("type") != "frame":
                     continue
-                frame_want = _vision_want(data.get("want"), want)
+                frame_want = _vision_want(data.get("want"), frame_default)
                 if frame_want is None or not set(frame_want) <= set(want):
                     await ws.send_json({"type": "error", "id": data.get("id"), "code": "bad_want"})
                     continue
                 rotation = data.get("rotation", 0)
-                header = {"id": data.get("id"), "want": frame_want,
-                          "rotation": rotation if rotation in (0, 90, 180, 270) else 0,
-                          "encode_ms": _ms(data.get("encode_ms")), "rtt_ms": _ms(data.get("rtt_ms"))}
+                sens = data.get("sensitivity")
+                header = {
+                    "id": data.get("id"),
+                    "want": frame_want,
+                    "rotation": rotation if rotation in (0, 90, 180, 270) else 0,
+                    "encode_ms": _ms(data.get("encode_ms")),
+                    "rtt_ms": _ms(data.get("rtt_ms")),
+                    "burst_start": data.get("burst_start") is True,
+                    "prewake": data.get("prewake") is True,
+                    "mirror": data.get("mirror") is not False,
+                    "sensitivity": int(sens) if isinstance(sens, int) and not isinstance(sens, bool) and 1 <= sens <= 100 else 50,
+                    "require_looking": data.get("require_looking") is not False,
+                }
             elif msg.type == WSMsgType.BINARY:
                 if header is None:
                     continue  # a JPEG with no frame message before it
                 header["jpeg"] = msg.data
-                if waiting is not None and not ws.closed:
-                    tracker.lost("dropped")
-                    await ws.send_json({"type": "dropped", "id": waiting["id"]})
-                waiting, header = header, None
+                if "swipes" in header["want"]:
+                    while len(swipe_queue) >= MAX_SWIPE_QUEUE or (header["burst_start"] and len(swipe_queue) > 2):
+                        old = swipe_queue.popleft()
+                        tracker.lost("dropped")
+                        if not ws.closed:
+                            await ws.send_json({"type": "dropped", "id": old["id"]})
+                    swipe_queue.append(header)
+                    header = None
+                else:
+                    if waiting is not None and not ws.closed:
+                        tracker.lost("dropped")
+                        await ws.send_json({"type": "dropped", "id": waiting["id"]})
+                    waiting, header = header, None
                 wake.set()
             elif msg.type == WSMsgType.ERROR:
                 break
@@ -1132,6 +1269,7 @@ async def vision_ws(request: web.Request) -> web.WebSocketResponse:
         vm.at_kiosk.pop(device_id, None)
         tracker.tick()
         tracker.close("closed")
+        vm.vision_trackers.discard(tracker)
         flush()
         _LOG.info("vision from %s ended after %d looks", who, looks)
     return ws

@@ -60,6 +60,12 @@ def test_the_vision_models_give_what_they_give_on_the_cpu(both):
     assert cosine(there.hand._ov.run({there.hand._input: x})[0], here.hand.session.run(None, {here.hand._input: x})[0]) > 0.999
     crop = rng.integers(0, 256, (112, 112, 3)).astype(np.uint8)
     assert cosine(there.recognizer(crop), here.recognizer(crop)) > 0.999
+    from ground_control.air_swipes import INPUT_H, INPUT_W
+
+    swipe_x = rng.standard_normal((1, 3, INPUT_H, INPUT_W)).astype(np.float32)
+    got_logits, _ = there.swipes.step(swipe_x, there.swipes.zero_shifts())
+    want_logits, _ = here.swipes.step(swipe_x, here.swipes.zero_shifts())
+    assert cosine(got_logits, want_logits) > 0.999
 
 
 def test_a_look_through_openvino(both):
@@ -67,7 +73,7 @@ def test_a_look_through_openvino(both):
     look = there.look(jpeg(np.full((480, 640, 3), 128, np.uint8)))
     assert look.faces == [] and look.hand is None
     assert set(look.ms) == {"decode", "face", "hands", "total"}
-    assert set(there.ms) == {"face", "hands", "recognition"}
+    assert set(there.ms) == {"face", "hands", "recognition", "swipes"}
 
 
 def test_only_so_many_shapes_stay_compiled(device):

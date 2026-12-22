@@ -4,11 +4,12 @@ import { ago, chip, disc, h, icon, kioskAnswers, kioskChip, outcome, pageHead, s
 
 const modelName = (key) => (key === "accurate" ? "Accurate" : "Light");
 
-/** The Face Detection and Hand Gestures models, as one name when they match. */
+/** The Face Detection, Hand Gestures and Air Swipes models, as one name when they match. */
 const visionModels = (settings) => {
   const m = settings.vision_models || {};
-  return m.face === m.hands ? `${modelName(m.face)} models.`
-    : `${modelName(m.face)} Face Detection and ${modelName(m.hands)} Hand Gestures.`;
+  const swipes = m.swipes || m.recognition;
+  if (m.face === m.hands && m.face === swipes) return `${modelName(m.face)} models.`;
+  return `${modelName(m.face)} Face Detection, ${modelName(m.hands)} Hand Gestures and ${modelName(swipes)} Air Swipes.`;
 };
 
 export async function render() {
@@ -120,8 +121,8 @@ export async function render() {
                 status.isolation ? chip(status.isolation_on_gpu ? "On, GPU" : "On, CPU", "c-ok") : chip("Off"))),
             section("Vision Match"),
             h("div", { class: "card" },
-              feature("eye", "Face Detection and Hand Gestures",
-                `Faces looking at the kiosk and raised fingers. ${visionModels(settings)}`,
+              feature("eye", "Face Detection, Hand Gestures and Air Swipes",
+                `Faces looking at the kiosk, raised fingers and directional hand waves. ${visionModels(settings)}`,
                 settings.vision_error ? chip("Can't run", "c-err")
                   : settings.vision_loaded ? chip(settings.vision_on_gpu ? "On, GPU" : "On, CPU", "c-ok") : chip("Not loaded yet"),
                 "vision-match"),

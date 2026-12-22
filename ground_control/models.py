@@ -84,8 +84,11 @@ class VisionPart:
     enrolled at or above this similarity to their faceprint."""
 
 
-VISION_FEATURES = ("face", "hands", "recognition")
+VISION_FEATURES = ("face", "hands", "recognition", "swipes")
 """Vision Match's features, each with its own model choice."""
+
+AIR_SWIPE_FILE = "air_swipe_tsm.onnx"
+AIR_SWIPE_SHA256 = "aab78f498f2ef349f90f869239ddd9aa04dac5e0b1f33cb458dd6fa83f661d87"
 
 VISION_MODELS: dict[str, dict[str, VisionPart]] = {
     "face": {
@@ -109,6 +112,10 @@ VISION_MODELS: dict[str, dict[str, VisionPart]] = {
         "accurate": VisionPart("accurate", "Accurate", "arcface_w600k_r50.onnx",
                                "3a728e738b4c0c802d3f2315ca877e76387f4fee9f240d4ae49e8da371dab25c", 0.3),
     },
+    "swipes": {
+        "light": VisionPart("light", "Light", AIR_SWIPE_FILE, AIR_SWIPE_SHA256, 0.5),
+        "accurate": VisionPart("accurate", "Accurate", AIR_SWIPE_FILE, AIR_SWIPE_SHA256, 0.5),
+    },
 }
 
 
@@ -130,7 +137,8 @@ def default_vision_keys(machine: str, cuda: bool = False, apple: bool = False,
     if cuda:
         return {f: "accurate" for f in VISION_FEATURES}
     x86 = machine.lower() in ("x86_64", "amd64", "i686", "i386")
-    keys = {"face": "light", "hands": "light", "recognition": "accurate" if x86 or apple else "light"}
+    fast_cpu = "accurate" if x86 or apple else "light"
+    keys = {"face": "light", "hands": "light", "recognition": fast_cpu, "swipes": fast_cpu}
     return {**keys, **{f: "accurate" for f in gpu_accurate if f in keys}}
 
 

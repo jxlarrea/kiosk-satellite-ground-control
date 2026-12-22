@@ -3,7 +3,7 @@ import { shell } from "../app.js";
 import { loudness } from "../loudness.js";
 import { analyze, draw } from "../spectrogram.js";
 import { answersLabel, ask, chip, clock, h, icon, inform, modeLabel, outcome, outcomeChip, secs, section, toast } from "../ui.js";
-import { renderVision } from "./vision_session.js";
+import { renderVision } from "./vision_session.js?v=20261221c";
 
 const BARS = 104;
 

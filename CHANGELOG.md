@@ -2,6 +2,11 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
+## Unreleased
+
+### Added
+- **Air Swipes for Vision Match.** Kiosks with **Enable camera air swipes** and **Enable Air Swipes** on now stream short 15 fps bursts of 640x480 JPEGs over `/api/vision` only during active movement so Ground Control reads left, right, up and down hand waves for Compass navigation. Under **Settings > Vision Match > Models**, **Air Swipes** offers **Light** (single-stream FP32 Online TSM-MobileNetV2 on a face-anchored 4:3 `224x288` gesture window) and **Accurate** (adding YOLOv10n hand localization and a second zoomed 4:3 causal TSM stream for far-field waves from 1.7 to 3 m, enabled by default on NVIDIA GPUs, Intel GPUs, x86 CPUs and Apple Silicon). Both modes pair causal TSM probabilities with adaptive-noise-gated contrast-invariant swept-area kinematics, 1-step and 2-step ballistic centroid velocity checks and a two-state hand displacement tracker with reset shielding so slower return-to-rest movements and hand resets after a missed or reversed swipe are ignored. When **Only when looking at the screen** is on, SCRFD's 3D head yaw and pitch verify that someone faces the kiosk before a swipe commits and tell the kiosk to snooze bursts while turned away. Active and saved air-swipe bursts appear under **Sessions** with per-frame timings, target Compass views and kept commit frames. See [Vision Match](https://github.com/jxlarrea/kiosk-satellite-ground-control/blob/main/docs/vision-match.md#air-swipes).
+
 ## v2026.12.15 - 2026-12-20
 
 ### Changed
