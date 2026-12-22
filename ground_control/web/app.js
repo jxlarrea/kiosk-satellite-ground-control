@@ -16,7 +16,7 @@ const TABS = [
   ["#/logs", "Logs", "logs"],
 ];
 
-const V = "?v=20261221c";
+const V = "?v=20261217a";
 const PAGES = {
   overview: () => import(`./pages/overview.js${V}`),
   people: () => import(`./pages/people.js${V}`),

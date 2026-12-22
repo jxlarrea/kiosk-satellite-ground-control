@@ -395,14 +395,6 @@ class Look:
     """For each of ``embeddings``: the face's brightness (the mean of its
     aligned crop out of 255) and its width as a share of the frame's longer
     side. ``faces.Recognizer.light`` goes by both."""
-    air_swipe: str | None = None
-    """Air Swipes: ``left``, ``right``, ``up`` or ``down`` when a directional
-    hand wave committed on this frame."""
-    swipe_crops: list[list[float]] | None = None
-    """Air Swipes: normalized ``[x, y, w, h]`` 4:3 crop window(s) evaluated."""
-    swipe_snooze: bool = False
-    """Air Swipes: nobody is looking at the kiosk, so the kiosk can snooze
-    burst streaming until the scene settles or someone faces the screen."""
 
 
 class Vision:
@@ -417,13 +409,8 @@ class Vision:
         ``openvino``: the Intel GPU the models run on in the OpenVINO image
         (``ov.Gpu``), or the GPU of the Vulkan image (``vulkan.Gpu``), where
         each model runs on the GPU or the CPU, whichever is faster for it."""
-        self.keys = {
-            "face": keys.get("face", "light"),
-            "hands": keys.get("hands", "light"),
-            "recognition": keys.get("recognition", "light"),
-            "swipes": keys.get("swipes", keys.get("recognition", "light")),
-        }
-        face, hand, rec, swipes = (VISION_MODELS[f][self.keys[f]] for f in ("face", "hands", "recognition", "swipes"))
+        self.keys = dict(keys)
+        face, hand, rec = (VISION_MODELS[f][keys[f]] for f in ("face", "hands", "recognition"))
         on_gpu = use_cuda or openvino is not None
         self._gpu = GpuThread(on_gpu, "gpu-vision")
         # The hand model runs beside the face model in a look that asks for
@@ -435,27 +422,14 @@ class Vision:
                                   face.threshold, threads, use_cuda, self._gpu, keep_memory, openvino)
             self.hand = HandModel(verified_path(models_dir, hand.file, hand.sha256),
                                   hand.threshold, threads, use_cuda, self._gpu_hands, keep_memory, openvino)
-            from .air_swipes import AirSwipeModel
             from .faces import FaceEmbedder
 
             self.recognizer = FaceEmbedder(verified_path(models_dir, rec.file, rec.sha256),
                                            threads, use_cuda, self._gpu, keep_memory, openvino)
-            self.swipes = AirSwipeModel(verified_path(models_dir, swipes.file, swipes.sha256),
-                                        threads, use_cuda, self._gpu, keep_memory, openvino)
-            # Accurate Air Swipes uses YOLOv10n for fast 15 fps hand-box ROI
-            # locking when the main hand model is YOLOv10x on a CPU.
-            if self.keys["swipes"] == "accurate" and self.keys["hands"] != "light" and not self.hand.on_gpu:
-                fast_hand = VISION_MODELS["hands"]["light"]
-                self.swipe_hand: HandModel | None = HandModel(
-                    verified_path(models_dir, fast_hand.file, fast_hand.sha256),
-                    0.25, threads, use_cuda, self._gpu_hands, keep_memory, openvino,
-                )
-            else:
-                self.swipe_hand = self.hand if self.keys["swipes"] == "accurate" else None
         except Exception:
             self.close()
             raise
-        self.on_gpu = self.face.on_gpu and self.hand.on_gpu and self.recognizer.on_gpu and self.swipes.on_gpu
+        self.on_gpu = self.face.on_gpu and self.hand.on_gpu and self.recognizer.on_gpu
         self.keeps_memory = self.on_gpu and keep_memory and openvino is None
         self.ms: dict[str, float] = {}
         """Each feature's model time on this machine, in ms: a face look, a
@@ -525,81 +499,6 @@ class Vision:
             hand = None
         return hand, round((time.perf_counter() - t) * 1000, 1)
 
-    def new_swipe_session(self):
-        """A stateful air-swipe stream for one connected kiosk."""
-        from .air_swipes import AirSwipeSession
-
-        locator = None
-        if self.swipe_hand is not None:
-            def locate(rgb: np.ndarray) -> dict[str, Any] | None:
-                old = self.swipe_hand.threshold
-                try:
-                    self.swipe_hand.threshold = min(old, 0.25)
-                    return self.swipe_hand(rgb)
-                finally:
-                    self.swipe_hand.threshold = old
-
-            locator = locate
-        return AirSwipeSession(
-            self.swipes,
-            accurate=self.keys["swipes"] == "accurate",
-            face_fn=self.face,
-            hand_fn=locator,
-        )
-
-    def swipe_look(
-        self,
-        session: Any,
-        jpeg: bytes,
-        rotation: int = 0,
-        *,
-        burst_start: bool = False,
-        prewake: bool = False,
-        mirror: bool = True,
-        sensitivity: int = 50,
-        require_looking: bool = True,
-        recognize: bool = False,
-    ) -> Look:
-        """Process one 15 fps air-swipe burst frame through ``session``."""
-        t0 = time.perf_counter()
-        rgb = decode(jpeg, rotation)
-        t1 = time.perf_counter()
-        ms: dict[str, float] = {"decode": round((t1 - t0) * 1000, 1)}
-        step = session.step(
-            rgb,
-            burst_start=burst_start,
-            prewake=prewake,
-            mirror=mirror,
-            sensitivity=sensitivity,
-            require_looking=require_looking,
-        )
-        ms.update(step.ms)
-        embeddings = lit = None
-        if recognize and step.faces:
-            facing = [f for f in step.faces if f["frontal"]]
-            if facing:
-                from .faces import MAX_FACES
-
-                tr = time.perf_counter()
-                big = sorted(facing, key=lambda f: -f["box"][2])[:MAX_FACES]
-                crops = [self.crop(rgb, f) for f in big]
-                embeddings = [(f["box"], self.recognizer(c)) for f, c in zip(big, crops)]
-                height, width = rgb.shape[:2]
-                lit = [(round(float(c.mean()), 1), round(f["box"][2] * width / max(width, height), 4))
-                       for f, c in zip(big, crops)]
-                ms["recognize"] = round((time.perf_counter() - tr) * 1000, 1)
-        ms["total"] = round((time.perf_counter() - t0) * 1000, 1)
-        return Look(
-            faces=step.faces,
-            hand=step.hand,
-            ms=ms,
-            embeddings=embeddings,
-            lit=lit,
-            air_swipe=step.direction,
-            swipe_crops=step.crops,
-            swipe_snooze=step.snooze,
-        )
-
     def embed(self, rgb: np.ndarray, face: dict[str, Any]) -> np.ndarray:
         from .faces import align, points_px
 
@@ -627,29 +526,6 @@ class Vision:
             self.ms[key] = round(ms, 1)
             if key != "recognition":
                 out[key] = round(1000 / max(ms, 1e-3), 1)
-        from .air_swipes import INPUT_H, INPUT_W
-
-        tsm_x = np.zeros((1, 3, INPUT_H, INPUT_W), np.float32)
-        shifts = self.swipes.zero_shifts()
-        self.swipes.step(tsm_x, shifts)
-        self.swipes.step(tsm_x, shifts)
-        t0 = time.perf_counter()
-        for _ in range(5):
-            _, shifts = self.swipes.step(tsm_x, shifts)
-        tsm_ms = (time.perf_counter() - t0) * 1000 / 5
-        if self.keys["swipes"] == "accurate":
-            hand_ms = self.ms["hands"] if self.swipe_hand is self.hand else None
-            if hand_ms is None and self.swipe_hand is not None:
-                self.swipe_hand(rgb)
-                th = time.perf_counter()
-                for _ in range(3):
-                    self.swipe_hand(rgb)
-                hand_ms = (time.perf_counter() - th) * 1000 / 3
-            swipe_ms = tsm_ms * 2.0 + (hand_ms or 0.0) * 0.2
-        else:
-            swipe_ms = tsm_ms
-        self.ms["swipes"] = round(swipe_ms, 1)
-        out["swipes"] = round(1000 / max(swipe_ms, 1e-3), 1)
         return out
 
     def close(self) -> None:
@@ -657,16 +533,7 @@ class Vision:
         self._gpu.close()
         self._gpu_hands.close()
         # In the Vulkan image each model has a helper process to end.
-        seen = []
-        for model in (
-            getattr(self, "face", None),
-            getattr(self, "hand", None),
-            getattr(self, "swipe_hand", None),
-            getattr(self, "recognizer", None),
-            getattr(self, "swipes", None),
-        ):
-            if model is not None and model not in seen:
-                seen.append(model)
-                remote = getattr(model, "_ov", None)
-                if hasattr(remote, "close"):
-                    remote.close()
+        for model in (getattr(self, "face", None), getattr(self, "hand", None), getattr(self, "recognizer", None)):
+            remote = getattr(model, "_ov", None)
+            if hasattr(remote, "close"):
+                remote.close()

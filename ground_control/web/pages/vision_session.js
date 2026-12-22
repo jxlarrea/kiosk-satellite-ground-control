@@ -1,27 +1,17 @@
-import { api, audioUrl, socket } from "../api.js";
+import { api, audioUrl } from "../api.js";
 import { shell } from "../app.js";
 import { ask, chip, clock, h, icon, secs, section, toast } from "../ui.js";
 
 const ENDS = {
-  live: "Still in progress while someone is in front of the kiosk",
-  turned_away: "Ended when the person turned away from the kiosk",
   idle: "Ended when nothing was seen for 10 s",
   closed: "Ended when the kiosk's camera stopped",
   long: "Went on in a new session after 30 minutes",
 };
 
-function collapseSummary(words) {
-  const counts = new Map();
-  for (const w of words || []) counts.set(w, (counts.get(w) || 0) + 1);
-  return [...counts.entries()].map(([w, n]) => (n > 1 ? `${w} \u00d7${n}` : w));
-}
-
 const REASONS = {
   first: "First look", facing: "Looking at the kiosk", reading: "New finger reading", last: "Last look", look: "Look",
-  gesture: "Gesture", air_swipe: "Air swipe", screensaver_dismissed: "Screensaver dismissed", face_light: "Face light on",
+  gesture: "Gesture", screensaver_dismissed: "Screensaver dismissed", face_light: "Face light on",
 };
-
-const SWIPE_ARROWS = { left: "←", right: "→", up: "↑", down: "↓" };
 
 /** A face looking at the kiosk, on a frame: green, like a connected kiosk. */
 const FACING = "#4f9a55";
@@ -30,9 +20,9 @@ const FACING = "#4f9a55";
 const modelsText = (record) => {
   const label = (k) => (k === "accurate" ? "Accurate" : "Light");
   if (!record.models) return `${label(record.model)} models`;
-  const names = { face: "Face Detection", hands: "Hand Gestures", recognition: "Face Recognition", swipes: "Air Swipes" };
+  const names = { face: "Face Detection", hands: "Hand Gestures", recognition: "Face Recognition" };
   const by = {};
-  for (const f of ["face", "hands", "recognition", "swipes"]) {
+  for (const f of ["face", "hands", "recognition"]) {
     const k = record.models[f];
     if (k) (by[k] = by[k] || []).push(names[f]);
   }
@@ -40,11 +30,10 @@ const modelsText = (record) => {
   return Object.entries(by).map(([k, fs]) => `${label(k)} ${and(fs)}`).join(", ");
 };
 
-const OUTCOMES = ["screensaver_dismissed", "screensaver_postponed", "gesture", "air_swipe", "pin_skipped", "lockdown_off", "lockdown_on", "face_light"];
+const OUTCOMES = ["screensaver_dismissed", "screensaver_postponed", "gesture", "pin_skipped", "lockdown_off", "lockdown_on", "face_light"];
 
 function outcomeLabel(e) {
   if (e.type === "gesture") return `${fingers(e.fingers ?? 0)}${e.action ? ` → ${e.action}` : ""}`;
-  if (e.type === "air_swipe") return `Air swipe${e.direction ? ` ${e.direction}` : ""}${e.action ? ` → ${e.action}` : ""}`;
   if (e.type === "pin_skipped") return `${e.mode === "lockdown" ? "Lockdown" : "Kiosk"} PIN skipped`;
   if (e.type === "lockdown_off") return "Lockdown off";
   if (e.type === "lockdown_on") return "Lockdown on";
@@ -56,7 +45,7 @@ function outcomeLabel(e) {
  * would run into the one before it drops to a second row. */
 function kioskLane(outcomes, total) {
   const track = h("div", { class: "vlt vko" }, outcomes.map((e) => h("span", {
-    class: `vpill ${e.type === "gesture" || e.type === "air_swipe" ? "g" : ""}`, title: `${e.t} s: ${outcomeLabel(e)}`,
+    class: `vpill ${e.type === "gesture" ? "g" : ""}`, title: `${e.t} s: ${outcomeLabel(e)}`,
     style: { left: `${(e.t / total) * 100}%` },
   }, outcomeLabel(e))));
   requestAnimationFrame(() => {
@@ -102,7 +91,6 @@ function timeline(record, total) {
   // A reading the hand look before or after it agrees with. One on its own is
   // most likely a hand moving between two shapes.
   const handLooks = looks.filter((lk) => lk.want.includes("h"));
-  const swipeLooks = looks.some((lk) => lk.want.includes("s") || lk.swipe);
   const held = new Set(handLooks.filter((lk, i) => lk.hand && [handLooks[i - 1], handLooks[i + 1]]
     .some((o) => o?.hand && o.hand.fingers === lk.hand.fingers)));
   return h("div", { class: "card tl" },
@@ -121,9 +109,6 @@ function timeline(record, total) {
         ? { cls: `hand ${held.has(lk) ? "" : "brief"}`, text: lk.hand.fingers ?? "",
           title: `${lk.t} s: ${lk.hand.gesture}${lk.hand.fingers != null ? `, ${fingers(lk.hand.fingers)}` : ""}${held.has(lk) ? "" : " (only on this look)"}` }
         : lk.want.includes("h") ? { cls: "none", title: `${lk.t} s: no hand` } : null)),
-      swipeLooks ? lane("Swipe", looks, total, (lk) => (lk.swipe
-        ? { cls: "hand", text: SWIPE_ARROWS[lk.swipe] || lk.swipe[0], title: `${lk.t} s: air swipe ${lk.swipe}` }
-        : lk.want.includes("s") ? { cls: "none", title: `${lk.t} s: burst frame` } : null)) : null,
       lane("Time", looks, total, (lk) => ({
         cls: "lat", title: `${lk.t} s: Ground Control ${ms(gc(lk))}${lk.rtt ? `, round trip ${ms(lk.rtt)}` : ""}`,
         style: { height: `${Math.max(2, (gc(lk) / top) * 40)}px`, "--rtt": `${lk.rtt ? Math.max(2, (lk.rtt / top) * 40) : 0}px` },
@@ -160,8 +145,6 @@ function steps(record) {
         e.light === "flashlight" ? "flashlight" : "screen light"}.`, e.t]);
     }
     if (e.type === "gesture") out.push([`${fingers(e.fingers ?? 0)} gesture`, e.action ? `${e.action}.` : "The kiosk ran the gesture's action.", e.t]);
-    if (e.type === "swipe_detected") out.push([`Air swipe ${e.direction || ""} read`.trim(), "Detected from the camera's motion burst.", e.t]);
-    if (e.type === "air_swipe") out.push([`Air swipe${e.direction ? ` ${e.direction}` : ""}`, e.action ? `${e.action}.` : "The kiosk ran the Compass swipe.", e.t]);
     if (e.type === "recognized") out.push([`${e.name || "Someone"} recognized`, `Score ${e.score} against their enrolled face.${e.at_kiosk === false ? " They were in view while someone else was at the kiosk." : ""}`, e.t]);
     if (e.type === "end") out.push(["End", `${ENDS[e.reason] || "Ended"}.`, e.t]);
   }
@@ -175,7 +158,6 @@ const TIMES = [
   ["decode", "Reading the frame", "Decoding the JPEG and turning it upright."],
   ["face", "Face Detection", "The face model."],
   ["hands", "Hand Gestures", "The hand model."],
-  ["swipes", "Air Swipes", "The air-swipe model on each burst frame."],
   ["recognize", "Face Recognition", "Lining the face up and the model that tells who it is."],
   ["encode", "Kiosk encoding", "The kiosk turning the camera frame into a JPEG."],
   ["round_trip", "Round trip", "The time from the kiosk sending a frame until its result comes back over the network."],
@@ -216,7 +198,7 @@ function performance(record) {
           : "The time from the first look that read the finger count until the action ran. It includes the gesture's hold time.")),
       took === null ? null : h("span", { class: "pvs" }, h("span", { class: "pv" }, h("b", {}, `${took.toFixed(2)} s`), h("small", {}, "to the action"))))),
     h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rd" },
-      `${stats.looks} looks: ${stats.face_looks} for faces${stats.swipe_looks ? `, ${stats.hand_looks} for hands and ${stats.swipe_looks} for air swipes` : ` and ${stats.hand_looks} for hands`}. ${lost.length ? `${lost.join(" and ")}.` : "No frames lost."}`))));
+      `${stats.looks} looks: ${stats.face_looks} for faces and ${stats.hand_looks} for hands. ${lost.length ? `${lost.join(" and ")}.` : "No frames lost."}`))));
 }
 
 /** A kept frame, upright, with the faces and the hand drawn on it. */
@@ -252,19 +234,6 @@ function frame(id, f, styles) {
           c.fillText(String(n), x * w, Math.max(16, y * ht - 6));
         }
       }
-      if (f.crops && f.crops.length) {
-        c.save();
-        c.setLineDash([6, 4]);
-        c.strokeStyle = styles.primary;
-        for (const [cx, cy, cw, ch] of f.crops) {
-          c.strokeRect(cx * w, cy * ht, cw * w, ch * ht);
-        }
-        c.restore();
-      }
-      if (f.swipe) {
-        c.fillStyle = styles.warn;
-        c.fillText(`${SWIPE_ARROWS[f.swipe] || ""} Air swipe ${f.swipe}`.trim(), 12, Math.max(22, w / 22));
-      }
       URL.revokeObjectURL(url);
     };
     img.src = url;
@@ -295,37 +264,18 @@ export async function renderVision(record) {
   };
 
   const frames = record.frames || [];
-  let events = null;
-  let reloadTimer = null;
-  if (record.live) {
-    events = socket("api/events", (e) => {
-      if (e.session !== id) return;
-      if (e.type === "vision_end" || e.type === "vision_outcome") {
-        if (reloadTimer) return;
-        reloadTimer = setTimeout(() => {
-          reloadTimer = null;
-          if (location.hash === `#/sessions/${id}`) window.dispatchEvent(new HashChangeEvent("hashchange"));
-        }, 300);
-      }
-    });
-  }
   return {
-    cleanup: () => {
-      clearTimeout(reloadTimer);
-      if (events) events.close();
-    },
     nodes: [
       shell("sessions", {
         back: "#/sessions", title: `${where}, ${clock(record.started)}`,
         actions: [
           h("button", { class: "ib", "aria-label": "Download the session", title: "Download the session: its frames, details and log", onclick: download }, icon("download")),
-          record.live ? null : h("button", { class: "ib", "aria-label": "Delete session", onclick: remove }, icon("trash")),
+          h("button", { class: "ib", "aria-label": "Delete session", onclick: remove }, icon("trash")),
         ],
       }),
       h("main", { class: "page" },
         h("div", { class: "chips" },
-          record.live ? chip("Live", "big c-ok") : null,
-          collapseSummary(record.summary).map((w) => chip(w, `big ${/dismissed|→/.test(w) ? "c-ok" : "c-info"}`)),
+          (record.summary || []).map((w) => chip(w, `big ${/dismissed|→/.test(w) ? "c-ok" : "c-info"}`)),
           chip(`Vision Match, ${secs(stats.duration_s)}`, "big", icon("eye", 16)),
           (record.people || []).map((p) => h("a", { class: "chip big", href: `#/people/${p.id}` }, p.name)),
           chip(`${modelsText(record)}, ${record.on_gpu ? "GPU" : "CPU"}`, "big"),

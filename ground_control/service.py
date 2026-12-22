@@ -67,8 +67,6 @@ class GroundControl:
         self.faces = Faces(cfg.data_dir)
         self.at_kiosk: dict[str, str | None] = {}
         """Who Face Recognition says is at each kiosk now, by device id."""
-        self.vision_trackers: set[Any] = set()
-        """Active VisionTracker instances for open /api/vision kiosk connections."""
         self.sessions = SessionStore(cfg.data_dir, keep_days=cfg.keep_days, keep_audio=cfg.keep_audio)
         self.hub = Hub(cfg.data_dir / "kiosks.json")
         if self.hub.new:
@@ -205,10 +203,9 @@ class GroundControl:
                                    for f, keys in self.vision_choices().items()},
                 "vision_loaded": self._vision is not None,
                 "vision_on_gpu": self._vision.on_gpu if self._vision is not None else None,
-                # In the Vulkan image each model runs where it is faster: which of the four are on the GPU.
+                # In the Vulkan image each model runs where it is faster: which of the three are on the GPU.
                 "vision_gpu_models": ([f for f, m in (("face", self._vision.face), ("hands", self._vision.hand),
-                                                      ("recognition", self._vision.recognizer),
-                                                      ("swipes", self._vision.swipes)) if m.on_gpu]
+                                                      ("recognition", self._vision.recognizer)) if m.on_gpu]
                                       if self._vision is not None else None),
                 "vision_max_looks": self._vision.max_looks if self._vision is not None else None,
                 "vision_ms": self._vision.ms if self._vision is not None else None,
@@ -279,7 +276,7 @@ class GroundControl:
         if "vision_models" in values:
             asked = values["vision_models"]
             if not isinstance(asked, dict) or not set(asked) <= set(VISION_FEATURES):
-                raise ValueError("vision_models must map face, hands, recognition or swipes to a model")
+                raise ValueError("vision_models must map face, hands or recognition to a model")
             choices = self.vision_choices()
             for f, key in asked.items():
                 if key not in choices[f]:
@@ -404,9 +401,8 @@ class GroundControl:
                     return None
                 ms = self._vision.ms
                 _LOG.info("Vision Match models loaded on %s (%s): face look %s ms, hand look %s ms, "
-                          "%s ms a face recognized, air swipe %s ms%s",
-                          "the GPU" if self._vision.on_gpu else "the CPU", names,
-                          ms["face"], ms["hands"], ms["recognition"], ms["swipes"],
+                          "%s ms a face recognized%s", "the GPU" if self._vision.on_gpu else "the CPU", names,
+                          ms["face"], ms["hands"], ms["recognition"],
                           ". They keep their GPU memory between looks" if self._vision.keeps_memory else "")
                 people = [p.id for p in self.people.all()]
                 rec = self._vision.rec_key

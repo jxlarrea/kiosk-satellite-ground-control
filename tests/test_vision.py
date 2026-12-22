@@ -156,8 +156,8 @@ def test_the_light_models_see_nothing_in_an_empty_frame(light):
     assert set(look.ms) == {"decode", "face", "hands", "total"}
     # The hand model runs beside the face model, so the look takes less than its stages added up.
     assert look.ms["total"] >= max(look.ms["face"], look.ms["hands"])
-    assert light.max_looks["face"] > 0 and light.max_looks["hands"] > 0 and light.max_looks["swipes"] > 0
-    assert set(light.ms) == {"face", "hands", "recognition", "swipes"} and light.label == "light"
+    assert light.max_looks["face"] > 0 and light.max_looks["hands"] > 0
+    assert set(light.ms) == {"face", "hands", "recognition"} and light.label == "light"
 
 
 def test_a_portrait_frame_and_a_single_look(light):
@@ -259,26 +259,11 @@ class FakeVision:
         self.keys = {f: "light" for f in VISION_FEATURES}
         self.label = "light"
         self.rec_key = "light"
-        self.max_looks = {"face": 12.5, "hands": 10.0, "swipes": 120.0}
+        self.max_looks = {"face": 12.5, "hands": 10.0}
         self.on_gpu = False
         self.delay = delay
         self.face_embedding = np.eye(8, dtype=np.float32)[0]
         self.face_lit = None
-        self.swipe_plan: list[tuple[str | None, bool]] = []
-
-    def new_swipe_session(self):
-        return {"frames": 0, "noted_faces": 0}
-
-    def swipe_look(self, session, data, rotation=0, *, burst_start=False, prewake=False, mirror=True,
-                   sensitivity=50, require_looking=True, recognize=False):
-        decode(data, rotation)
-        time.sleep(self.delay)
-        session["frames"] += 1
-        direction, snooze = self.swipe_plan.pop(0) if self.swipe_plan else (None, False)
-        return Look(
-            faces=None, hand=None, ms={"decode": 1.0, "swipes": 2.5, "total": 3.5},
-            air_swipe=direction, swipe_crops=[[0.125, 0.0, 0.75, 1.0]], swipe_snooze=snooze,
-        )
 
     def look(self, data, rotation=0, want=("face", "hands"), recognize=False, hand_min=0.0):
         decode(data, rotation)
@@ -317,7 +302,7 @@ async def test_a_frame_comes_back_with_its_faces_and_hand(client):
     ws = await open_vision(client)
     ready = await receive(ws, "ready")
     assert ready["model"] == "light" and ready["want"] == ["face", "hands"]
-    assert ready["max_looks"] == {"face": 12.5, "hands": 10.0, "swipes": 120.0}
+    assert ready["max_looks"] == {"face": 12.5, "hands": 10.0}
     await ws.send_json({"type": "frame", "id": 7, "rotation": 0})
     await ws.send_bytes(jpeg(halves()))
     result = await receive(ws, "result")
@@ -378,25 +363,19 @@ async def test_vision_says_when_its_models_cant_run(client):
 
 
 def test_the_default_models_follow_the_machine():
-    assert default_vision_keys("x86_64", cuda=True) == {
-        "face": "accurate", "hands": "accurate", "recognition": "accurate", "swipes": "accurate",
-    }
-    # An N100 or an i9 and an Apple chip: Accurate for Face Recognition and Air Swipes.
-    assert default_vision_keys("x86_64") == {
-        "face": "light", "hands": "light", "recognition": "accurate", "swipes": "accurate",
-    }
+    assert default_vision_keys("x86_64", cuda=True) == {"face": "accurate", "hands": "accurate",
+                                                        "recognition": "accurate"}
+    # An N100 or an i9 and an Apple chip: Accurate only for Face Recognition.
+    assert default_vision_keys("x86_64") == {"face": "light", "hands": "light", "recognition": "accurate"}
     assert default_vision_keys("aarch64", apple=True)["recognition"] == "accurate"
-    assert default_vision_keys("aarch64", apple=True)["swipes"] == "accurate"
     # A Raspberry Pi: Light everywhere.
-    assert default_vision_keys("aarch64") == {
-        "face": "light", "hands": "light", "recognition": "light", "swipes": "light",
-    }
+    assert default_vision_keys("aarch64") == {"face": "light", "hands": "light", "recognition": "light"}
 
 
 def test_the_vulkan_images_defaults_follow_how_fast_its_gpu_is(cfg):
     from ground_control.service import GroundControl
 
-    everything = {"face": "accurate", "hands": "accurate", "recognition": "accurate", "swipes": "accurate"}
+    everything = {"face": "accurate", "hands": "accurate", "recognition": "accurate"}
     assert default_vision_keys("x86_64", gpu_accurate=("face", "hands")) == everything
     assert default_vision_keys("x86_64", gpu_accurate=("face",))["hands"] == "light"
 
@@ -669,247 +648,3 @@ async def test_hand_sensitivity_sets_the_smallest_hand_counted(client):
     assert result["hand"] is None and fake.hand_min == pytest.approx(0.188)
     await client.patch("/api/settings", json={"hand_sensitivity": 100}, headers=GOOD)
     assert vm.hand_min_size == 0.0
-
-
-async def test_pipelined_air_swipe_burst_frames_run_in_order_and_save_a_session(client):
-    fake = FakeVision(delay=0.02)
-    fake.swipe_plan = [(None, False), (None, False), (None, False), ("left", False), (None, False)]
-    use(client, fake)
-    ws = await open_vision(client, want=["face", "hands"], swipes=True)
-    ready = await receive(ws, "ready")
-    assert ready["swipes"] is True and ready["want"] == ["face", "hands", "swipes"]
-
-    # Send 5 pipelined 15 fps burst frames back to back without waiting for individual RTTs.
-    for idx in range(5):
-        await ws.send_json({
-            "type": "frame",
-            "id": 100 + idx,
-            "want": ["swipes"],
-            "burst_start": idx == 0,
-            "prewake": idx == 0,
-            "mirror": True,
-            "sensitivity": 60,
-            "require_looking": True,
-            "encode_ms": 2.4,
-        })
-        await ws.send_bytes(jpeg(halves()))
-
-    results = [await receive(ws, "result") for _ in range(5)]
-    assert [r["id"] for r in results] == [100, 101, 102, 103, 104]
-    assert [r.get("air_swipe") for r in results] == [None, None, None, "left", None]
-    await ws.send_json({"type": "outcome", "what": "air_swipe", "direction": "left", "action": "Calendar"})
-    await ws.close()
-
-    store = client.app[VM].sessions
-    for _ in range(50):
-        if store.count(kind="vision"):
-            break
-        await asyncio.sleep(0.05)
-    row = (await (await client.get("/api/sessions?kind=vision", headers=GOOD)).json())["sessions"][0]
-    assert row["summary"] == ["Air swipe left → Calendar"]
-    record = await (await client.get(f"/api/sessions/{row['id']}", headers=GOOD)).json()
-    assert record["stats"]["swipe_looks"] == 5 and record["stats"]["swipes"] == 1
-    assert record["stats"]["dropped"] == 0
-    assert "air_swipe" in [f["reason"] for f in record["frames"]]
-    searched = await (await client.get("/api/sessions?q=Calendar", headers=GOOD)).json()
-    assert [s["id"] for s in searched["sessions"]] == [row["id"]]
-
-
-async def test_an_active_vision_session_is_listed_and_viewable_before_it_closes(client):
-    fake = FakeVision()
-    fake.swipe_plan = [(None, False), ("right", False)]
-    use(client, fake)
-    ws = await open_vision(client, want=["face", "hands"], swipes=True, device_name="Desk Tablet")
-    await receive(ws, "ready")
-
-    raw_jpg = jpeg(halves())
-    await ws.send_json({"type": "frame", "id": 1, "want": ["swipes"], "burst_start": True, "prewake": True})
-    await ws.send_bytes(raw_jpg)
-    await ws.send_json({"type": "frame", "id": 2, "want": ["swipes"]})
-    await ws.send_bytes(raw_jpg)
-    await receive(ws, "result")
-    res = await receive(ws, "result")
-    assert res.get("air_swipe") == "right"
-    await ws.send_json({"type": "outcome", "what": "air_swipe", "direction": "right", "action": "Music Library"})
-    await asyncio.sleep(0.05)
-
-    # While the kiosk socket is still open and someone is at the desk, /api/sessions shows the live session.
-    page = await (await client.get("/api/sessions?q=Music", headers=GOOD)).json()
-    assert page["total"] == 1 and page["sessions"][0]["live"] is True
-    sid = page["sessions"][0]["id"]
-    assert page["sessions"][0]["summary"] == ["Air swipe right → Music Library"]
-
-    live_rec = await (await client.get(f"/api/sessions/{sid}", headers=GOOD)).json()
-    assert live_rec["live"] is True and live_rec["stats"]["end"] == "live"
-    frame_resp = await client.get(f"/api/sessions/{sid}/frames/1", headers=GOOD)
-    assert frame_resp.status == 200 and await frame_resp.read() == raw_jpg
-
-    await ws.close()
-    for _ in range(50):
-        if client.app[VM].sessions.get(sid) is not None:
-            break
-        await asyncio.sleep(0.05)
-    saved_page = await (await client.get("/api/sessions?kind=vision", headers=GOOD)).json()
-    assert saved_page["total"] == 1 and "live" not in saved_page["sessions"][0]
-    assert saved_page["sessions"][0]["id"] == sid
-
-
-def test_air_swipe_session_snoozes_when_head_is_turned_away(light):
-    turned_away = [{"box": [0.4, 0.25, 0.14, 0.20], "score": 0.9, "frontal": False, "yaw": 58.0, "pitch": -5.0, "points": []}]
-    session = light.new_swipe_session()
-    session._face_fn = lambda _rgb: turned_away
-    frame = np.full((480, 640, 3), 120, np.uint8)
-    step = session.step(frame, now=10.0, burst_start=True, require_looking=True)
-    assert step.snooze is True and step.direction is None and "swipes" not in step.ms
-
-
-def test_both_light_and_accurate_air_swipe_models_load_and_run_through_vision():
-    frame = jpeg(halves(640, 480))
-    for mode in ("light", "accurate"):
-        v = Vision(MODELS, {"face": "light", "hands": "light", "recognition": "light", "swipes": mode}, threads=2)
-        try:
-            assert v.keys["swipes"] == mode and v.max_looks["swipes"] > 0
-            sess = v.new_swipe_session()
-            pre = v.swipe_look(sess, frame, burst_start=True, prewake=True, require_looking=False)
-            assert pre.air_swipe is None and "swipes" in pre.ms
-            step = v.swipe_look(sess, frame, burst_start=False, prewake=False, require_looking=False)
-            assert step.swipe_crops == [[0.0, 0.0, 1.0, 1.0]] and "swipes" in step.ms
-        finally:
-            v.close()
-
-
-def test_accurate_air_swipes_keeps_full_4_3_fov_at_desk_and_zooms_only_in_far_field():
-    from ground_control.air_swipes import choose_crops
-
-    # Desk distance (fw=0.135) uses a single face-anchored 4:3 gesture window and ignores grabbing return hands.
-    desk_face = [0.49, 0.28, 0.135, 0.19]
-    edge_hand = [0.05, 0.42, 0.14, 0.18]
-    desk_crops = choose_crops(desk_face, edge_hand, accurate=True)
-    assert len(desk_crops) == 1 and 0.68 <= desk_crops[0][2] <= 1.0
-
-    # Far field (2.5 m, fw=0.055, small hand hw=0.06) adds a second zoomed 4:3 stream in Accurate mode.
-    far_face = [0.62, 0.30, 0.055, 0.08]
-    far_hand = [0.74, 0.44, 0.06, 0.07]
-    far_crops = choose_crops(far_face, far_hand, accurate=True)
-    assert len(far_crops) == 2 and far_crops[0][2] >= 0.68 and 0.46 <= far_crops[1][2] <= 0.64
-    assert len(choose_crops(far_face, far_hand, accurate=False)) == 1
-
-
-def test_air_swipe_session_blocks_hand_resets_after_missed_swipes_and_instant_reversals():
-    from ground_control.air_swipes import (
-        AirSwipeSession,
-        CLS_NO_GESTURE,
-        CLS_SWIPE_LEFT,
-        CLS_SWIPE_RIGHT,
-        NUM_CLASSES,
-    )
-
-    class ScriptedSwipeModel:
-        def __init__(self):
-            self.next_dir = 0
-            self.next_prob = 0.0
-
-        def step(self, _x, shifts):
-            logits = np.full((NUM_CLASSES,), -20.0, dtype=np.float32)
-            if self.next_dir == 1 and self.next_prob > 0.5:
-                logits[CLS_SWIPE_LEFT] = 6.0
-                logits[CLS_NO_GESTURE] = 1.0
-            elif self.next_dir == 1 and self.next_prob > 0.0:
-                logits[CLS_SWIPE_LEFT] = 1.0
-                logits[CLS_NO_GESTURE] = 2.5
-            elif self.next_dir == 2:
-                logits[CLS_SWIPE_RIGHT] = 6.0
-                logits[CLS_NO_GESTURE] = 1.0
-            else:
-                logits[CLS_NO_GESTURE] = 6.0
-            return logits, shifts
-
-    def paint_blob(cx_norm: float, cy_norm: float, w_px: int = 86, h_px: int = 96) -> np.ndarray:
-        img = np.full((480, 640, 3), 30, dtype=np.uint8)
-        if cx_norm >= 0.0:
-            x0 = max(0, min(640 - w_px, int(round(cx_norm * 640 - w_px / 2))))
-            y0 = max(0, min(480 - h_px, int(round(cy_norm * 480 - h_px / 2))))
-            img[y0:y0 + h_px, x0:x0 + w_px] = 225
-        return img
-
-    dt = 1.0 / 15.0
-
-    # 1. Three missed LEFT swipes followed by brisk RIGHT hand-position resets must not commit RIGHT.
-    model = ScriptedSwipeModel()
-    sess = AirSwipeSession(model, accurate=False)
-    now = 10.0
-    events: list[str] = []
-
-    def feed(img: np.ndarray) -> None:
-        nonlocal now
-        res = sess.step(img, now=now, mirror=True, require_looking=False)
-        if res.direction:
-            events.append(res.direction)
-        now += dt
-
-    for _ in range(5):
-        feed(paint_blob(-1.0, -1.0))
-    for _ in range(3):
-        model.next_dir, model.next_prob = 1, 0.18
-        for x in (0.30, 0.42, 0.56, 0.68):
-            feed(paint_blob(x, 0.52))
-        model.next_dir, model.next_prob = 0, 0.0
-        for _ in range(3):
-            feed(paint_blob(-1.0, -1.0))
-        model.next_dir, model.next_prob = 2, 0.98
-        for k, x in enumerate((0.68, 0.57, 0.46, 0.36)):
-            feed(paint_blob(x, 0.52 + 0.02 * k, w_px=96, h_px=104))
-        model.next_dir, model.next_prob = 0, 0.0
-        for _ in range(4):
-            feed(paint_blob(-1.0, -1.0))
-
-    model.next_dir, model.next_prob = 1, 0.98
-    for x in (0.28, 0.43, 0.59, 0.72):
-        feed(paint_blob(x, 0.52, w_px=96, h_px=104))
-    model.next_dir, model.next_prob = 0, 0.0
-    for _ in range(3):
-        feed(paint_blob(-1.0, -1.0))
-    model.next_dir, model.next_prob = 2, 0.98
-    for k, x in enumerate((0.72, 0.61, 0.50, 0.40)):
-        feed(paint_blob(x, 0.52 + 0.03 * k, w_px=96, h_px=104))
-    assert events == ["left"]
-
-    # 2. Immediate 1 Hz LEFT reversal right after a RIGHT swipe must not phase-lock into repeated RIGHT resets.
-    model2 = ScriptedSwipeModel()
-    sess2 = AirSwipeSession(model2, accurate=False)
-    now = 20.0
-    events2: list[str] = []
-
-    def feed2(img: np.ndarray) -> None:
-        nonlocal now
-        res = sess2.step(img, now=now, mirror=True, require_looking=False)
-        if res.direction:
-            events2.append(res.direction)
-        now += dt
-
-    for _ in range(5):
-        feed2(paint_blob(-1.0, -1.0))
-    model2.next_dir, model2.next_prob = 2, 0.98
-    for x in (0.74, 0.58, 0.41, 0.27):
-        feed2(paint_blob(x, 0.52, w_px=96, h_px=104))
-    model2.next_dir, model2.next_prob = 0, 0.0
-    for _ in range(3):
-        feed2(paint_blob(-1.0, -1.0))
-    for _ in range(3):
-        model2.next_dir, model2.next_prob = 1, 0.98
-        for x in (0.28, 0.44, 0.61, 0.74):
-            feed2(paint_blob(x, 0.52, w_px=96, h_px=104))
-        model2.next_dir, model2.next_prob = 0, 0.0
-        for _ in range(2):
-            feed2(paint_blob(-1.0, -1.0))
-        model2.next_dir, model2.next_prob = 2, 0.98
-        for k, x in enumerate((0.72, 0.61, 0.50, 0.40)):
-            feed2(paint_blob(x, 0.52 + 0.025 * k, w_px=90, h_px=96))
-        model2.next_dir, model2.next_prob = 0, 0.0
-        for _ in range(2):
-            feed2(paint_blob(-1.0, -1.0))
-    assert events2 == ["right", "left", "left"]
-
-
-
-

@@ -6,7 +6,6 @@ Vision Match runs Kiosk Satellite's camera features on Ground Control. The camer
 
 - **Face Detection:** finds the faces looking at the kiosk, so a face can dismiss or postpone the screensaver.
 - **Hand Gestures:** counts the fingers held up on a raised hand for **Show fingers** gestures.
-- **Air Swipes:** reads directional hand waves in front of the camera to move between Compass views.
 - **Face Recognition:** names the person looking at the kiosk from the faces enrolled on the People page.
 
 A kiosk that is too slow for these models or can't run them, like an Echo Show 5 or an Android 7 tablet, gets the same features as a fast one.
@@ -22,16 +21,15 @@ Turn the features on for each kiosk in Kiosk Satellite under **Settings > Ground
 | Enable Face Recognition | Fills the kiosk's **Face** and **People in view** sensors in Home Assistant. Needs Face Detection on Ground Control. |
 | Confirm voices with faces | Accepts a voice under the **Threshold** as the person recognized at the kiosk. Needs Voice Match. See [Confirmed by the Face](voice-match.md#confirmed-by-the-face). |
 | Enable Hand Gestures | Runs Hand Gestures on Ground Control. With it off, Hand Gestures runs on the device. |
-| Enable Air Swipes | Runs Compass camera air swipes on Ground Control. With it off, air swipes run on the device. |
 | Presence sensors | Adds the **Presence** and **Looking at the kiosk** binary sensors to Home Assistant. Off by default. See [Looks](#looks). |
 
-**Dismiss on face** and **Postpone on face** under **Settings > Screensaver > Face Detection** work as they do without Ground Control. So do **Show fingers** gestures under **Settings > Gestures** and **Enable camera air swipes** under **Settings > Navigation**. The kiosk's page on the [Kiosks](kiosks.md) page shows which features each kiosk has on. See [Vision Match](https://github.com/jxlarrea/kiosk-satellite/blob/main/docs/vision-match.md) in the Kiosk Satellite docs for every kiosk setting.
+**Dismiss on face** and **Postpone on face** under **Settings > Screensaver > Face Detection** work as they do without Ground Control. So do **Show fingers** gestures under **Settings > Gestures**. The kiosk's page on the [Kiosks](kiosks.md) page shows which features each kiosk has on. See [Vision Match](https://github.com/jxlarrea/kiosk-satellite/blob/main/docs/vision-match.md) in the Kiosk Satellite docs for every kiosk setting.
 
 ## Looks
 
 A look is one camera frame and what Ground Control finds in it:
 
-- **A frame is sent only after something moves.** The kiosk waits for each face or hand frame's result before it sends the next one. For **Air Swipes**, the kiosk streams a short 15 fps burst of 640x480 JPEGs only while local movement is active and stops as soon as the wave settles.
+- **A frame is sent only after something moves.** The kiosk waits for each frame's result before it sends the next one.
 - **Each frame is a 640x480 JPEG.** Ground Control reads it and runs the models each feature needs.
 - **Looks are paced to the machine.** When the models load, Ground Control measures how many face looks and hand looks a second it keeps up with for one kiosk and sends that rate to each kiosk. Kiosks look at most 2 times a second for faces and 4 times a second for hands. With Face Recognition, a kiosk looks up to 5 times a second for the first 2 seconds a face is in view without a name.
 - **A look for faces and hands runs both at the same time.** It takes about as long as the slower of the two and not their sum.
@@ -57,16 +55,6 @@ Hand Gestures finds a raised hand in a look and counts the fingers held up. A fi
 On kiosk frames from 1 to 3 m, the finger count was right in 91% of frames with Light and 96% with Accurate. With the models on the kiosk it was 28%.
 
 **Hand sensitivity** under **Settings > Vision Match > Hand Gestures** sets the smallest hand counted, by the longer side of its box. At the default of 50 that is about 9% of the frame. A smaller hand counts as no hand. It opens no vision session and doesn't reach the kiosk's gestures. Lower it if a hand that is only a small part of the frame, such as one cut off at its edge, shows up in vision sessions. Hands that gave a finger count on kiosk frames were 10% of the frame or more.
-
-## Air Swipes
-
-Air Swipes reads left, right, up and down hand waves for Compass navigation from short 15 fps bursts of 640x480 camera frames. The kiosk's own motion grid stays quiet at idle and sends frames only during active movement.
-
-- **Light** runs a single causal Online TSM-MobileNetV2 stream on a face-anchored 4:3 gesture window (`224x288`), paired with contrast-invariant swept-area kinematics and ballistic trajectory checks to ignore slow return-to-rest hand movements and shirt graphics.
-- **Accurate** runs the same face-anchored `224x288` stream at desk and medium range and zooms a second causal TSM stream up to 2x onto distant people or hands (`1.7 to 3 m`) so wrist and finger flicks across the room are read reliably.
-- **Only when looking at the screen** uses SCRFD's 3D head yaw and pitch on Ground Control to verify that someone is facing the screen before a swipe commits and tells the kiosk to snooze burst streaming while someone sits nearby turned away.
-
-Bursts that end without an air swipe open no vision session on their own. When an air swipe commits, the vision session keeps the burst's timeline, timings, target Compass view and commit frame.
 
 ## Face Recognition
 
@@ -121,7 +109,6 @@ Each feature has its own Light or Accurate model under **Settings > Vision Match
 | --- | --- | --- | --- |
 | Face Detection | SCRFD 2.5G | SCRFD 10G | Accurate on an NVIDIA GPU. Light on a CPU and on an Intel GPU. |
 | Hand Gestures | YOLOv10n | YOLOv10x | Accurate on an NVIDIA GPU. Light on a CPU and on an Intel GPU. |
-| Air Swipes | Online TSM-MobileNetV2 | Dual-Scale Online TSM-MobileNetV2 + YOLOv10n | Accurate on an NVIDIA GPU, an Intel GPU, an x86 CPU or an Apple M-series chip. Light on other ARM CPUs. |
 | Face Recognition | ArcFace MobileFaceNet | ArcFace R50 | Accurate on an NVIDIA GPU, an Intel GPU, an x86 CPU or an Apple M-series chip. Light on other ARM CPUs. |
 
 Both hand models are trained on HaGRIDv2 gestures. What each choice changes:
@@ -163,7 +150,6 @@ With every model on Accurate, Vision Match keeps about 0.25 GB of GPU memory on 
 | **Models** | | |
 | Face Detection | Accurate with an NVIDIA GPU, else Light | Light or Accurate. See [Vision Models](#vision-models). |
 | Hand Gestures | Accurate with an NVIDIA GPU, else Light | Light or Accurate. On a CPU, Accurate lowers the looks a second each kiosk gets. |
-| Air Swipes | Accurate with an NVIDIA GPU, an x86 CPU or an Apple M-series chip, else Light | Light or Accurate. Accurate zooms a second causal stream onto distant or off-center hands. |
 | Face Recognition | Accurate with an NVIDIA GPU, an x86 CPU or an Apple M-series chip, else Light | Light or Accurate. Faces are rebuilt from their pictures when it changes, so nobody has to enroll again. |
 | Runs on | | NVIDIA GPU (CUDA) or CPU. The CUDA option sets it in the same way as the speaker model. |
 | Looks a second | | The face looks and hand looks a second one kiosk can get. It is measured on this machine when the models load. |

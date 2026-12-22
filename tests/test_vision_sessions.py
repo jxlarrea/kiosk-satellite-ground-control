@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from ground_control.vision_sessions import AWAY_S, GAP_S, MAX_FRAMES, MAX_S, VisionTracker, summary
+from ground_control.vision_sessions import GAP_S, MAX_FRAMES, MAX_S, VisionTracker, summary
 
 FACE = {"box": [0.4, 0.2, 0.1, 0.15], "score": 0.9, "frontal": True, "yaw": 1.5}
 AWAY = {**FACE, "frontal": False, "yaw": 55.0}
@@ -136,11 +136,10 @@ def test_a_kiosks_wake_word_aligner_switch_is_kept():
 def test_a_kiosks_vision_match_features_are_kept():
     from ground_control.server import _features
 
-    out = _features({"vision_match": True, "face_detection": True, "hand_gestures": False, "air_swipes": True,
-                     "compass_air_swipe": True, "dismiss_on_face": True, "postpone_on_face": "yes",
-                     "finger_gestures": 3, "other": 1})
-    assert out == {"vision_match": True, "face_detection": True, "hand_gestures": False, "air_swipes": True,
-                   "compass_air_swipe": True, "dismiss_on_face": True, "postpone_on_face": False, "finger_gestures": 3}
+    out = _features({"vision_match": True, "face_detection": True, "hand_gestures": False,
+                     "dismiss_on_face": True, "postpone_on_face": "yes", "finger_gestures": 3, "other": 1})
+    assert out == {"vision_match": True, "face_detection": True, "hand_gestures": False,
+                   "dismiss_on_face": True, "postpone_on_face": False, "finger_gestures": 3}
     assert "finger_gestures" not in _features({"finger_gestures": True})
 
 
@@ -204,90 +203,3 @@ def test_someone_recognized_on_a_sessions_first_look_is_in_its_timeline():
     tracker.close("idle", now=130.0)
     tracker.look(2, ("face",), face, None, {"decode": 1.0, "face": 5.0, "total": 6.0}, b"", now=140.0)
     assert not [e for e in tracker.current.events if e["type"] == "recognized"]
-
-
-def test_air_swipe_bursts_open_a_session_only_when_a_swipe_commits():
-    t, saved = tracker()
-    # An unconfirmed burst (even if SCRFD checked a turned-away head) opens no session.
-    t.look(1, ("swipes",), [AWAY], None, {"decode": 1.0, "face": 2.0, "total": 3.0}, b"p0",
-           now=10.0, prewake=True, burst_start=True)
-    t.look(2, ("swipes",), None, None, {"decode": 1.0, "swipes": 2.5, "total": 3.5}, b"f1", now=10.07)
-    assert t.current is None and t.take_counts() == {"looks": 1, "empty": 1, "sessions": 0}
-
-    # A burst that commits an air swipe replays the wave from its start and keeps the commit frame.
-    t.look(10, ("swipes",), [FACE], None, {"decode": 1.0, "face": 2.0, "swipes": 2.5, "total": 5.5}, b"w0",
-           now=20.0, prewake=True, burst_start=True, swipe_crops=[[0.125, 0.0, 0.75, 1.0]])
-    t.look(11, ("swipes",), None, None, {"decode": 1.0, "swipes": 2.4, "total": 3.4}, b"w1",
-           now=20.07, swipe_crops=[[0.125, 0.0, 0.75, 1.0]])
-    t.look(12, ("swipes",), None, None, {"decode": 1.0, "swipes": 2.6, "total": 3.6}, b"w2",
-           now=20.14, air_swipe="right", swipe_crops=[[0.125, 0.0, 0.75, 1.0]])
-    t.outcome({"what": "air_swipe", "direction": "right", "action": "Music Library"}, now=20.16)
-    t.look(13, ("swipes",), None, None, {"decode": 1.0, "swipes": 2.2, "total": 3.2}, b"w3", now=20.21)
-    t.close("closed", 20.5)
-
-    record, frames = saved[0]
-    assert record["summary"] == ["Air swipe right → Music Library"]
-    assert record["stats"]["swipe_looks"] == 4 and record["stats"]["swipes"] == 1
-    assert record["stats"]["ms"]["swipes"]["p50"] is not None
-    assert [(f["n"], f["reason"]) for f in record["frames"]] == [(0, "first"), (2, "air_swipe"), (3, "last")]
-    assert [j for _, j in frames] == [b"w0", b"w2", b"w3"]
-    assert t.take_counts() == {"looks": 3, "empty": 0, "sessions": 1}
-
-
-def test_live_snapshot_and_repeated_air_swipe_summary():
-    t, saved = tracker()
-    t.look(1, ("face",), [FACE], None, MS, b"f0", now=10.0)
-    t.look(2, ("swipes",), None, None, {"decode": 1.0, "swipes": 2.5, "total": 3.5}, b"s1",
-           now=10.5, air_swipe="left")
-    t.outcome({"what": "air_swipe", "direction": "left", "action": "Music Library"}, now=10.52)
-    t.look(3, ("swipes",), None, None, {"decode": 1.0, "swipes": 2.5, "total": 3.5}, b"s2",
-           now=11.4, air_swipe="left")
-    t.outcome({"what": "air_swipe", "direction": "left", "action": "Music Library"}, now=11.42)
-
-    snap = t.snapshot(now=12.0)
-    assert snap is not None and snap["live"] is True and snap["stats"]["end"] == "live"
-    assert snap["summary"] == ["Air swipe left → Music Library ×2"]
-    assert t.frame_bytes(snap["id"], 0) == b"f0"
-    assert t.frame_bytes(snap["id"], 2) == b"s2"
-    assert saved == []
-
-    sid = t.close("idle", now=25.0)
-    assert sid == snap["id"]
-    assert t.snapshot() is None
-    assert saved[0][0]["summary"] == ["Air swipe left → Music Library ×2"]
-
-
-def test_turning_away_ends_the_session_and_ignores_further_turned_away_looks():
-    t, saved = tracker()
-    # Sitting turned away at a desk opens no session.
-    for i in range(15):
-        t.look(i, ("face",), [AWAY], None, MS, b"away", now=float(i))
-    assert t.current is None and saved == []
-    assert t.take_counts() == {"looks": 15, "empty": 15, "sessions": 0}
-
-    # Turning toward the screen opens a session with the 2 s approach pre-roll.
-    t.look(20, ("face",), [FACE], None, MS, b"look", now=15.5)
-    assert t.current is not None and t.current.started == 14.0
-    assert len(t.current.looks) == 2
-
-    # A brief 1.5 s glance away does not split the session when looking back.
-    t.look(21, ("face",), [AWAY], None, MS, b"glance", now=16.5)
-    t.look(22, ("face",), [FACE], None, MS, b"back", now=18.0)
-    assert t.current is not None and saved == []
-
-    # Turning away for AWAY_S ends the session and further turned-away looks open nothing.
-    t.look(23, ("face",), [AWAY], None, MS, b"turn1", now=19.0)
-    t.tick(19.0 + AWAY_S - 0.2)
-    assert saved == []
-    t.look(24, ("face",), [AWAY], None, MS, b"turn2", now=19.0 + AWAY_S + 0.1)
-    assert t.current is None and len(saved) == 1
-    record, _ = saved[0]
-    assert record["stats"]["end"] == "turned_away"
-    assert record["stats"]["duration_s"] == round((19.0 + AWAY_S) - 14.0, 2)
-
-    for i in range(10):
-        t.look(30 + i, ("face",), [AWAY], None, MS, b"desk", now=25.0 + i)
-    assert t.current is None and len(saved) == 1
-
-
-

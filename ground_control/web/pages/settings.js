@@ -202,7 +202,7 @@ export async function render({ area } = {}) {
   // ── Vision Match ─────────────────────────────────────────────────────────
 
   const visionMatch = () => {
-    const names = { face: "Face Detection", hands: "Hand Gestures", recognition: "Face Recognition", swipes: "Air Swipes" };
+    const names = { face: "Face Detection", hands: "Hand Gestures", recognition: "Face Recognition" };
     const pick = (feature) => modelSeg(`${names[feature]} model`, s.vision_models[feature],
       Object.keys(s.vision_choices[feature] || {}), async (key, label) => {
         await api("api/settings", { method: "PATCH", json: { vision_models: { [feature]: key } } });
@@ -219,7 +219,7 @@ export async function render({ area } = {}) {
         s.vision_gpu_models && s.vision_gpu_models.length ? "c-ok" : "")
       : chip(s.vision_on_gpu ? (s.openvino ? "Intel GPU (OpenVINO)" : "NVIDIA GPU (CUDA)") : "CPU", s.vision_on_gpu ? "c-ok" : "");
     const looks = s.vision_max_looks
-      ? h("span", { class: "val" }, `${s.vision_max_looks.face} face, ${s.vision_max_looks.hands} hand${s.vision_max_looks.swipes ? `, ${Math.round(s.vision_max_looks.swipes)} air-swipe` : ""}`)
+      ? h("span", { class: "val" }, `${s.vision_max_looks.face} face, ${s.vision_max_looks.hands} hand`)
       : h("span", { class: "val" }, "Measured when they load");
     const saved = h("span", { class: "val" }, "");
     const removeAll = h("button", { class: "btn out sm danger", disabled: true }, "Delete all");
@@ -241,7 +241,6 @@ export async function render({ area } = {}) {
       h("div", { class: "card" },
         row("Face Detection", `Both models found every face looking at the kiosk on the test set and let the same turned heads through. Accurate takes about 3 times as long.${byDefault("face")}${measured("face", "a look")}`, pick("face")),
         row("Hand Gestures", `Accurate reads the finger count right more often at 3 m and in dim light. The hand model runs on every look, so on a CPU Accurate lowers the looks a second each kiosk gets.${byDefault("hands")}${measured("hands", "a look")}`, pick("hands")),
-        row("Air Swipes", `Accurate locates distant or off-center hands and zooms a second causal stream onto the wave at 1.5 to 3 m.${byDefault("swipes")}${measured("swipes", "a burst frame")}`, pick("swipes")),
         row("Face Recognition", `Accurate recognizes small faces in dim light more often. A recognized face is checked again only every 2 seconds, so Accurate costs little even on a CPU. Faces are rebuilt from their pictures, so nobody has to enroll again.${byDefault("recognition")}${measured("recognition", "a face")}`, pick("recognition")),
         row("Runs on", runsOn("Each model runs"), where),
         row("Looks a second", "For one kiosk, measured on this machine when the models load. Kiosks look at most 2 times a second for faces and 4 for hands.", looks),

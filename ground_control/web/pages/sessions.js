@@ -1,18 +1,12 @@
-import { api, socket } from "../api.js";
+import { api } from "../api.js";
 import { shell } from "../app.js";
 import { chip, clock, disc, h, icon, listOf, modeLabel, outcomeChip, pageHead, secs } from "../ui.js";
 
 const PAGE = 25;
 
-function collapseSummary(words) {
-  const counts = new Map();
-  for (const w of words || []) counts.set(w, (counts.get(w) || 0) + 1);
-  return [...counts.entries()].map(([w, n]) => (n > 1 ? `${w} \u00d7${n}` : w));
-}
-
 /** A vision session's outcome, as one chip: what the kiosk did, else what was seen. */
 export function visionSummary(s) {
-  const words = collapseSummary(s.summary);
+  const words = s.summary || [];
   if (!words.length) return chip("Nothing kept", "c-off");
   // A gesture's action says the most, then the screensaver, then what was seen.
   const top = words.find((w) => w.includes("→")) || words[0];
@@ -49,7 +43,7 @@ export async function render() {
   function visionRow(s) {
     return [
       h("td", {}, h("span", { class: "sub" }, `${s.looks ?? 0} look${s.looks === 1 ? "" : "s"}`)),
-      h("td", {}, h("span", { class: "cell" }, icon("eye", 18), "Vision", s.live ? chip("Live", "c-ok") : null)),
+      h("td", {}, h("span", { class: "cell" }, icon("eye", 18), "Vision")),
       h("td", {}, visionSummary(s)),
       h("td", {}, secs(s.duration_s)),
     ];
@@ -124,31 +118,8 @@ export async function render() {
   });
   await draw();
 
-  let refreshTimer = null;
-  let lastDrawAt = Date.now();
-  const scheduleDraw = (delayMs = 250) => {
-    if (state.page !== 0 || refreshTimer) return;
-    refreshTimer = setTimeout(async () => {
-      refreshTimer = null;
-      lastDrawAt = Date.now();
-      try { await draw(); } catch { /* transient reload */ }
-    }, delayMs);
-  };
-  const events = socket("api/events", (e) => {
-    if (e.type === "session_end" || e.type === "vision_start" || e.type === "vision_outcome" || e.type === "vision_end") {
-      scheduleDraw(200);
-    } else if (e.type === "vision_look" && Date.now() - lastDrawAt >= 2500) {
-      scheduleDraw(500);
-    }
-  });
-
   const kept = listOf(["Sessions", settings.keep_audio ? "their audio" : null, settings.keep_frames ? "their frames" : null].filter(Boolean));
   return {
-    cleanup: () => {
-      clearTimeout(typing);
-      clearTimeout(refreshTimer);
-      events.close();
-    },
     nodes: [
       shell("sessions"),
       h("main", { class: "page" },

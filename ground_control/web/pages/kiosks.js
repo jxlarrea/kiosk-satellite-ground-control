@@ -89,15 +89,13 @@ function visionRows(kiosk, status) {
   const where = (on) => (!f.vision_match || !on ? chip("On the kiosk", "c-off") : chip("On Ground Control", "c-ok"));
   const n = f.finger_gestures ?? 0;
   return [
-    row("Vision Match", f.vision_match ? "Face Detection, Hand Gestures and Air Swipes can run on Ground Control." : "Enable Vision Match is off on the kiosk, so everything runs on the kiosk's own models.",
+    row("Vision Match", f.vision_match ? "Face Detection and Hand Gestures can run on Ground Control." : "Enable Vision Match is off on the kiosk, so everything runs on the kiosk's own models.",
       onOff(f.vision_match)),
     row("Face Detection", "Where faces are found for Dismiss on face and Postpone on face.", where(f.face_detection)),
     row("Hand Gestures", "Where raised fingers are read for Show fingers gestures.", where(f.hand_gestures)),
-    row("Air Swipes", "Where directional hand waves are read for Compass air swipes.", where(f.air_swipes === true)),
     row("Dismiss on face", "A face looking at the kiosk dismisses the screensaver.", onOff(f.dismiss_on_face)),
     row("Postpone on face", "A face in front of the kiosk puts off the next screensaver.", onOff(f.postpone_on_face && f.dismiss_on_face)),
     row("Finger gestures", "Gestures set up with Show fingers.", n ? chip(`${n} set up`, "c-ok") : chip("None", "c-off")),
-    row("Camera air swipes", "Directional hand waves in front of the camera for Compass navigation.", onOff(f.compass_air_swipe === true)),
     row("Face Recognition", "Shows who is looking at the kiosk in its Face sensor.", f.vision_match && f.face_recognition ? chip("On Ground Control", "c-ok") : onOff(false)),
   ];
 }
@@ -201,15 +199,13 @@ async function detail(kiosk, people, status, onKiosk) {
     // Face and hand looks are paced apart: each says what its own last look found.
     const faceLook = seen.findLast((x) => (x.want || "f").includes("f"));
     const handLook = seen.findLast((x) => (x.want || "h").includes("h"));
-    const swipeLook = seen.findLast((x) => x.swipe);
     const face = !faceLook ? null : faceLook.face ? (faceLook.face.frontal ? "Looking at the kiosk" : "Face turned away") : "No face";
     const hand = handLook?.hand ? (handLook.hand.fingers != null ? fingers(handLook.hand.fingers) : "Hand") : null;
-    const swipe = swipeLook?.swipe ? `Air swipe ${swipeLook.swipe}` : null;
     const ms = lk ? (lk.ms?.total ?? Object.values(lk.ms || {}).reduce((a, b) => a + b, 0)) : null;
     seeBox.replaceChildren(...[viewer ? disc(byId[viewer.id] || viewer) : h("span", { class: "disc vis" }, icon("eye", 20)),
       viewer ? h("span", { class: "big" }, viewer.name) : null,
       others.length ? h("span", { class: "val" }, `also ${others.map((p) => p.name).join(", ")}`) : null,
-      h("span", { class: "big" }, lk ? [face, hand, swipe].filter(Boolean).join(", ") || "No face" : "Nobody in front of it"),
+      h("span", { class: "big" }, lk ? [face, hand].filter(Boolean).join(", ") || "No face" : "Nobody in front of it"),
       ms != null ? h("span", { class: "val" }, `${ms.toFixed(0)} ms`) : null].filter(Boolean));
     const end = Date.now() / 1000;
     const mark = (lk2, m) => h("span", { class: `vm ${m.cls}`, style: { left: `${100 - ((end - lk2.at) / WINDOW_S) * 100}%` } }, m.text ?? null);
@@ -267,7 +263,6 @@ async function detail(kiosk, people, status, onKiosk) {
         break;
       case "vision_outcome":
         if (e.what === "gesture") addLog(`${fingers(e.fingers ?? 0)} gesture`, e.action ? `${e.action}.` : "");
-        else if (e.what === "air_swipe") addLog(`Air swipe${e.direction ? ` ${e.direction}` : ""}`, e.action ? `${e.action}.` : "");
         else if (e.what === "pin_skipped") addLog(`${e.mode === "lockdown" ? "Lockdown" : "Kiosk"} PIN skipped`, e.name ? `For ${e.name}.` : "");
         else if (e.what === "lockdown_off") addLog("Lockdown off", e.name ? `${e.name} was recognized.` : "");
         else if (e.what === "lockdown_on") addLog("Lockdown on", "Nobody chosen was recognized for 10 seconds.");
@@ -275,8 +270,7 @@ async function detail(kiosk, people, status, onKiosk) {
         else addLog(e.what === "screensaver_dismissed" ? "Screensaver dismissed" : "Screensaver postponed", "");
         break;
       case "vision_end":
-        addLog("Vision session ended", e.reason === "turned_away" ? "Turned away from the kiosk."
-          : e.reason === "idle" ? "Nothing seen for 10 s." : e.reason === "long" ? "It goes on in a new session." : "The camera stopped.");
+        addLog("Vision session ended", e.reason === "idle" ? "Nothing seen for 10 s." : e.reason === "long" ? "It goes on in a new session." : "The camera stopped.");
         seen.length = 0; drawSeen();
         break;
       default: break;
@@ -309,7 +303,7 @@ async function detail(kiosk, people, status, onKiosk) {
         "Set in Kiosk Satellite on each kiosk under Ground Control > Voice Match."));
     visionFeatures.replaceChildren(...visionRows(kiosk, status),
       h("div", { class: "hint", style: { paddingTop: "14px" } }, icon("info", 18),
-        "Set in Kiosk Satellite on each kiosk under Ground Control > Vision Match. Dismiss on face and Postpone on face are under Screensaver > Face Detection, finger gestures are under Gestures and camera air swipes are under Navigation."));
+        "Set in Kiosk Satellite on each kiosk under Ground Control > Vision Match. Dismiss on face and Postpone on face are under Screensaver > Face Detection and finger gestures are under Gestures."));
   };
   drawFeatures();
 
