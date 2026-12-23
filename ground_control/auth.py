@@ -19,6 +19,7 @@ _LOG = logging.getLogger(__name__)
 
 GOOD_FOR_S = 600.0
 BAD_FOR_S = 30.0
+WARN_EVERY_S = 60.0
 
 
 class TokenCheck:
@@ -31,6 +32,7 @@ class TokenCheck:
         self._cache: dict[str, tuple[bool, float]] = {}
         self._lock = asyncio.Lock()
         self._http: aiohttp.ClientSession | None = None
+        self._warned = float("-inf")
 
     async def close(self) -> None:
         if self._http is not None:
@@ -56,12 +58,15 @@ class TokenCheck:
             await self._resolve()
             async with self._http.get(f"{self.ha_url}/api/", headers={"Authorization": f"Bearer {token}"},
                                       ssl=self._ssl) as r:
-                if r.status >= 500:
+                if r.status not in (200, 401, 403):
                     # A proxy in front of Home Assistant while it restarts: no answer about the token.
                     raise aiohttp.ClientError(f"answered {r.status}")
                 return r.status == 200
         except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, ValueError) as err:
-            _LOG.warning("could not reach Home Assistant at %s to check a token: %s", self.ha_url, err)
+            # Every kiosk keeps trying until Home Assistant is back.
+            if time.monotonic() - self._warned >= WARN_EVERY_S:
+                self._warned = time.monotonic()
+                _LOG.warning("could not reach Home Assistant at %s to check a token: %s", self.ha_url, err)
             raise
 
     def forget(self, token: str) -> None:

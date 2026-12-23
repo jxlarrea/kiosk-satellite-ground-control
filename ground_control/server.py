@@ -139,7 +139,8 @@ async def _open_socket(request: web.Request, first_type: str, nonce: str | None 
         await _refuse(request, ws, f"no_{first_type}", why, close_code=4400)
         return ws, None
     ok = await _signed_in(request, start.get("token"), web_ui=web_ui)
-    if ok is None and web_ui:
+    if ok is None:
+        # The token wasn't checked. Kiosks try again after this one and give up on "unauthorized".
         await ws.send_json({"type": "error", "code": "home_assistant_unreachable"})
         await ws.close(code=4503, message=b"home_assistant_unreachable")
         return ws, None

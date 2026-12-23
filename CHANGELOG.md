@@ -2,6 +2,11 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
+## Unreleased
+
+### Fixes
+- **Kiosks stayed on Sign-in refused after a Home Assistant outage (#49).** If Ground Control restarted while Home Assistant was down, such as after a power cut, kiosks that connected were told their token was refused. They didn't try again until they were restarted, so Voice Match and Vision Match stayed off. Kiosks are now told that Home Assistant can't be reached and keep trying until it is back. This works with the Kiosk Satellite version you already have. The same goes for a reverse proxy that answers with an error such as 404 while Home Assistant is down.
+
 ## v2026.12.16 - 2026-12-22
 
 ### Added

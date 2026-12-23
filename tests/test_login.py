@@ -219,11 +219,15 @@ async def test_home_assistant_down_keeps_the_login(client, home_assistant):
         await ws.send_json({"type": "listen", "token": "access-1"})
         assert (await ws.receive_json())["code"] == "home_assistant_unreachable"
 
-    # A kiosk socket is refused as before.
-    async with client.ws_connect("/api/kiosk") as ws:
-        await ws.receive_json()
-        await ws.send_json({"type": "hello", "device_id": "kitchen", "token": "access-1"})
-        assert (await ws.receive_json())["code"] == "unauthorized"
+    # A kiosk is told the same, so it tries again instead of giving up (#49).
+    for path, first in (("/api/kiosk", "hello"), ("/api/session", "start"), ("/api/enroll", "start")):
+        async with client.ws_connect(path) as ws:
+            if first == "hello":
+                await ws.receive_json()
+            await ws.send_json({"type": first, "device_id": "kitchen", "token": "access-1"})
+            assert (await ws.receive_json())["code"] == "home_assistant_unreachable"
+            await ws.receive()
+            assert ws.close_code == 4503
 
     state["down"] = False
     assert (await client.get("/api/people", headers={"Authorization": "Bearer access-1"})).status == 200
