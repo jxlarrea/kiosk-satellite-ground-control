@@ -7,6 +7,9 @@ All notable changes to Kiosk Satellite Ground Control are documented here.
 ### Changed
 - **KS-AEC echo cancellation label on Session pages.** Session pages now show **KS-AEC** when Kiosk Satellite reports `ks_aec`, while earlier sessions that ran GTCRN continue showing **GTCRN**.
 
+### Fixes
+- **Weekly backup retry test failed near Sunday 03:00.** `test_a_failed_weekly_backup_is_tried_again_later` used the real clock and crossed the default Sunday 03:00 weekly schedule slot when run during the 7 hours before it. The test now pins the clock to a fixed weekday timestamp.
+
 ## v2026.12.17 - 2026-12-23
 
 ### Fixes

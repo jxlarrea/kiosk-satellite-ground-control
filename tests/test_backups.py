@@ -150,9 +150,10 @@ def test_a_wrong_schedule_is_refused_and_a_broken_saved_one_ignored(tmp_path):
     assert b.schedule["timezone"] is None and b.next() > time.time()
 
 
-async def test_a_failed_weekly_backup_is_tried_again_later(tmp_path):
+async def test_a_failed_weekly_backup_is_tried_again_later(tmp_path, monkeypatch):
+    now = at(2026, 12, 22, 12)
+    monkeypatch.setattr(module.time, "time", lambda: now)
     b = Backups(tmp_path, {"weekly": True, "since": 0})
-    now = time.time()
     assert b.due(now)
     b.begin("weekly")
     assert not b.begin("manual")
