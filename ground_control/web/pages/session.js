@@ -94,7 +94,7 @@ function chartKey(record, color) {
 const FACTS = {
   device: ["Device", "The kind of device, as Kiosk Satellite reports it.", (v) => String(v)],
   app_version: ["Kiosk Satellite", "The version the kiosk was running.", (v) => String(v)],
-  echo_cancellation: ["Echo cancellation", "What takes the kiosk's own sound out of the microphone.", (v) => ({ gtcrn: "GTCRN", aec3: "AEC3", auto: "Automatic", off: "Off" })[v] || String(v)],
+  echo_cancellation: ["Echo cancellation", "What takes the kiosk's own sound out of the microphone.", (v) => ({ ks_aec: "KS-AEC", gtcrn: "GTCRN", aec3: "AEC3", auto: "Automatic", off: "Off" })[v] || String(v)],
   noise_suppression: ["Noise suppression", "Whether noise is cleaned from the microphone's audio.", (v) => (v ? "On" : "Off")],
   gain_db: ["Microphone gain", "The fixed gain on the microphone.", (v) => `${v} dB`],
   talk_over: ["Talk over answers", "Whether speaking over an answer interrupts it.", (v) => (v ? "On" : "Off")],

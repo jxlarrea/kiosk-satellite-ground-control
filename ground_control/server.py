@@ -480,7 +480,7 @@ def kiosk_facts(start: dict[str, Any]) -> dict[str, Any]:
     add a fact without anything changing here. Kiosk Satellite sends:
 
     - ``echo_cancellation``: what takes the kiosk's own sound out of the
-      microphone: ``gtcrn``, ``aec3``, ``auto`` (not settled on one yet) or ``off``.
+      microphone: ``ks_aec``, ``gtcrn``, ``aec3``, ``auto`` (not settled on one yet) or ``off``.
     - ``noise_suppression``: whether the microphone's audio is cleaned of noise.
     - ``gain_db``: the fixed gain on the microphone.
     - ``talk_over``: speaking over an answer interrupts it (a realtime assistant).

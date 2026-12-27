@@ -42,3 +42,9 @@ def test_short_messages_float_over_the_page():
     assert ".toast" in selectors
     toast = re.search(r"^\.toast \{([^}]*)\}", CSS.read_text(), flags=re.M).group(1)
     assert "position: fixed" in toast and "z-index" in toast
+
+
+def test_session_page_labels_ks_aec_and_legacy_gtcrn():
+    session_js = (CSS.parent / "pages" / "session.js").read_text()
+    assert 'ks_aec: "KS-AEC"' in session_js
+    assert 'gtcrn: "GTCRN"' in session_js
