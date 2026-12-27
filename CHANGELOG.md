@@ -2,7 +2,7 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
-## Unreleased
+## v2026.12.18 - 2026-12-26
 
 ### Changed
 - **KS-AEC echo cancellation label on Session pages.** Session pages now show **KS-AEC** when Kiosk Satellite reports `ks_aec`, while earlier sessions that ran GTCRN continue showing **GTCRN**.
