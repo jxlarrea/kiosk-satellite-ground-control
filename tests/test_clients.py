@@ -182,3 +182,138 @@ async def test_a_deleted_kiosk_is_forgotten_and_waits_for_approval_if_it_returns
     await hello(kiosk, name="Kitchen")
     await receive(kiosk, "pending")
     assert vm.hub.kiosks["k1"].access == "pending" and vm.hub.kiosks["k1"].connected
+
+
+def _seed_voice_enrollment(vm: GroundControl, person_id: str, device_id: str, device_name: str, model: str) -> None:
+    import numpy as np
+    from ground_control.audio import write_wav
+
+    eid = "1000"
+    write_wav(vm.people.dir / "voices" / person_id / "enroll" / f"{eid}.wav", np.zeros(16000, dtype=np.float32))
+    vm.people._write_records(person_id, [{"id": eid, "seconds": 1.0, "at": 1.0,
+                                          "device_id": device_id, "device_name": device_name, "model": model}])
+
+
+async def test_renaming_a_kiosk_updates_its_existing_entry_and_sessions(client, cfg):
+    import numpy as np
+
+    vm = client.app[VM]
+    leo = vm.people.add("Leo")
+    _seed_voice_enrollment(vm, leo.id, "9f3c0ad41e7b2a6c", "Amzn Echo Show 8 2nd Gen (KS)", "Echo Show 8")
+    vm.faces.enroll(leo.id, [np.zeros((32, 32, 3), dtype=np.uint8)], {},
+                    {"device_id": "9f3c0ad41e7b2a6c", "device_name": "Amzn Echo Show 8 2nd Gen (KS)", "model": "Echo Show 8"})
+    sid = vm.sessions.save({"device_id": "9f3c0ad41e7b2a6c", "device_name": "Amzn Echo Show 8 2nd Gen (KS)", "stats": {}})
+
+    kiosk = await client.ws_connect("/api/kiosk")
+    await hello(kiosk, device_id="9f3c0ad41e7b2a6c", name="Amzn Echo Show 8 2nd Gen (KS)", model="Echo Show 8")
+    await receive(kiosk, "pending")
+    await client.post("/api/kiosks/9f3c0ad41e7b2a6c/access", json={"access": "approved"}, headers=GOOD)
+    await receive(kiosk, "ticket")
+    await receive(kiosk, "people")
+
+    events = await client.ws_connect("/api/events")
+    await events.send_json({"type": "listen", "token": "good"})
+    await receive(events, "kiosks")
+
+    # Live rename over settings message keeps approval and updates sessions and enrollments.
+    await kiosk.send_json({"type": "settings", "name": "Kitchen 8", "enroll": False, "features": {"voice_match": True}})
+    updated = await receive(events, "kiosk")
+    assert updated["device_id"] == "9f3c0ad41e7b2a6c" and updated["name"] == "Kitchen 8" and updated["access"] == "approved"
+    assert vm.sessions.get(sid)["device_name"] == "Kitchen 8"
+    assert vm.sessions.kiosks() == ["Kitchen 8"]
+    assert vm.people.enrollments(leo.id)[0]["device_name"] == "Kitchen 8"
+    assert vm.faces.enrollments(leo.id)[0]["source"]["device_name"] == "Kitchen 8"
+    await kiosk.close()
+
+    # Reconnect with a new name also updates the same entry without adding a second kiosk.
+    kiosk2 = await client.ws_connect("/api/kiosk")
+    await hello(kiosk2, device_id="9f3c0ad41e7b2a6c", name="New Kitchen 8", model="Echo Show 8")
+    ticket = (await receive(kiosk2, "ticket"))["ticket"]
+    await receive(kiosk2, "people")
+    assert ticket
+    listed = (await (await client.get("/api/kiosks", headers=GOOD)).json())["kiosks"]
+    assert len(listed) == 1
+    assert listed[0]["device_id"] == "9f3c0ad41e7b2a6c"
+    assert listed[0]["name"] == "New Kitchen 8"
+    assert listed[0]["access"] == "approved"
+    assert vm.sessions.get(sid)["device_name"] == "New Kitchen 8"
+    assert Hub(cfg.data_dir / "kiosks.json").kiosks["9f3c0ad41e7b2a6c"].name == "New Kitchen 8"
+    await events.close()
+    await kiosk2.close()
+
+
+async def test_legacy_name_based_kiosk_migrates_to_stable_id_without_reapproval(client, cfg):
+    import numpy as np
+
+    vm = client.app[VM]
+    approve(client, device_id="ks-kitchen-8", name="Kitchen 8")
+    vm.hub.kiosks["ks-kitchen-8"].features = {"voice_match": True, "trimming": True}
+    vm.hub.save()
+    sid = vm.sessions.save({"device_id": "ks-kitchen-8", "device_name": "Kitchen 8", "stats": {}})
+    vm.sessions.add_looks("ks-kitchen-8", {"looks": 4, "empty": 1, "sessions": 1}, day="2026-12-26")
+    leo = vm.people.add("Leo")
+    _seed_voice_enrollment(vm, leo.id, "ks-kitchen-8", "Kitchen 8", "Echo Show 8")
+    vm.faces.enroll(leo.id, [np.zeros((32, 32, 3), dtype=np.uint8)], {},
+                    {"device_id": "ks-kitchen-8", "device_name": "Kitchen 8", "model": "Echo Show 8"})
+
+    # Even if Kiosk Satellite updated first and left a pending stable entry, migration merges them.
+    vm.hub.kiosks["9f3c0ad41e7b2a6c"] = Hub().seen("9f3c0ad41e7b2a6c", "Kitchen 8")
+    vm.sessions.add_looks("9f3c0ad41e7b2a6c", {"looks": 2, "empty": 0, "sessions": 0}, day="2026-12-26")
+
+    events = await client.ws_connect("/api/events")
+    await events.send_json({"type": "listen", "token": "good"})
+    await receive(events, "kiosks")
+
+    kiosk = await client.ws_connect("/api/kiosk")
+    await hello(kiosk, device_id="9f3c0ad41e7b2a6c", name="New Kitchen 8",
+                legacy_ids=["ks-kitchen-8", "kiosk-satellite-7b2a6c"])
+    ticket = (await receive(kiosk, "ticket"))["ticket"]
+    await receive(kiosk, "people")
+    migrated = await receive(events, "kiosk_migrated")
+    assert migrated["old_id"] == "ks-kitchen-8" and migrated["device_id"] == "9f3c0ad41e7b2a6c"
+    assert ticket
+
+    listed = (await (await client.get("/api/kiosks", headers=GOOD)).json())["kiosks"]
+    assert [k["device_id"] for k in listed] == ["9f3c0ad41e7b2a6c"]
+    assert listed[0]["access"] == "approved" and listed[0]["name"] == "New Kitchen 8"
+    assert vm.sessions.get(sid)["device_id"] == "9f3c0ad41e7b2a6c"
+    assert vm.sessions.get(sid)["device_name"] == "New Kitchen 8"
+    assert vm.sessions.list(device_id="9f3c0ad41e7b2a6c")[0]["id"] == sid
+    assert vm.sessions.looks(device_id="9f3c0ad41e7b2a6c")["9f3c0ad41e7b2a6c"][0]["looks"] == 6
+    assert "ks-kitchen-8" not in vm.sessions.looks()
+    assert vm.people.enrollments(leo.id)[0]["device_id"] == "9f3c0ad41e7b2a6c"
+    assert vm.faces.enrollments(leo.id)[0]["source"]["device_id"] == "9f3c0ad41e7b2a6c"
+    assert list(Hub(cfg.data_dir / "kiosks.json").kiosks) == ["9f3c0ad41e7b2a6c"]
+    await events.close()
+    await kiosk.close()
+
+
+async def test_legacy_migration_never_steals_a_live_shared_entry(client):
+    # Two identical tablets shared ks-amazon-kftrwi (#9). While one is still live on the old id,
+    # the second upgrading gets its own separate entry instead of taking over the live one.
+    approve(client, device_id="ks-amazon-kftrwi", name="Fire Tablet 1")
+    tablet1_old = await client.ws_connect("/api/kiosk")
+    await hello(tablet1_old, device_id="ks-amazon-kftrwi", name="Fire Tablet 1")
+    await receive(tablet1_old, "ticket")
+    await receive(tablet1_old, "people")
+
+    tablet2 = await client.ws_connect("/api/kiosk")
+    await hello(tablet2, device_id="bbb222", name="Fire Tablet 2", legacy_ids=["ks-amazon-kftrwi"])
+    await receive(tablet2, "pending")
+    assert client.app[VM].hub.kiosks["ks-amazon-kftrwi"].connected
+    assert client.app[VM].hub.kiosks["bbb222"].access == "pending"
+
+    # Once Tablet 1 disconnects to update and reconnects under its own id, the old entry migrates cleanly.
+    await tablet1_old.close()
+    for _ in range(50):
+        if not client.app[VM].hub.kiosks["ks-amazon-kftrwi"].connected:
+            break
+        await __import__("asyncio").sleep(0.01)
+    tablet1_new = await client.ws_connect("/api/kiosk")
+    await hello(tablet1_new, device_id="aaa111", name="Fire Tablet 1", legacy_ids=["ks-amazon-kftrwi"])
+    assert (await receive(tablet1_new, "ticket"))["ticket"]
+    await receive(tablet1_new, "people")
+    assert sorted(client.app[VM].hub.kiosks) == ["aaa111", "bbb222"]
+    assert client.app[VM].hub.kiosks["aaa111"].access == "approved"
+    await tablet1_new.close()
+    await tablet2.close()

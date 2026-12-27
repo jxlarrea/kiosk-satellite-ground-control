@@ -249,6 +249,27 @@ class People:
             out.append(r)
         return sorted(out, key=lambda r: r["at"], reverse=True)
 
+    def update_device(self, device_id: str, *, new_id: str | None = None, name: str | None = None) -> None:
+        """Update the recorded ``device_id`` or ``device_name`` on saved voice enrollments."""
+        if not device_id or (not new_id and not name):
+            return
+        clean_name = name.strip() if isinstance(name, str) and name.strip() else None
+        with self._lock:
+            for person in self._people.values():
+                records = self._records(person.id)
+                changed = False
+                for r in records:
+                    if r.get("device_id") != device_id:
+                        continue
+                    if new_id and r.get("device_id") != new_id:
+                        r["device_id"] = new_id
+                        changed = True
+                    if clean_name and r.get("device_name") != clean_name:
+                        r["device_name"] = clean_name
+                        changed = True
+                if changed:
+                    self._write_records(person.id, records)
+
     def delete_enrollment(self, person_id: str, enrollment_id: str, models: dict[str, Embedder]) -> None:
         """Remove one enrollment and rebuild the person's voiceprints without it."""
         if not enrollment_id.isdigit():

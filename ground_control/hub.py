@@ -98,6 +98,35 @@ class Hub:
 
     # ── kiosks ────────────────────────────────────────────────────────────
 
+    def migrate(self, device_id: str, legacy_ids: list[str] | tuple[str, ...]) -> str | None:
+        """Move an offline name-based kiosk entry to its stable ``device_id``."""
+        existing = self.kiosks.get(device_id)
+        if existing is not None and existing.access != "pending":
+            return None
+        candidates = [c for c in legacy_ids if isinstance(c, str) and c and c != device_id
+                      and c in self.kiosks and not self.kiosks[c].connected]
+        if not candidates:
+            return None
+        picked = max(candidates, key=lambda c: (
+            self.kiosks[c].access == "approved",
+            self.kiosks[c].access != "pending",
+            self.kiosks[c].last_seen,
+            -candidates.index(c),
+        ))
+        old = self.kiosks.pop(picked)
+        k = existing or Kiosk(device_id=device_id, name=old.name)
+        k.access = old.access
+        k.model = k.model or old.model
+        k.version = k.version or old.version
+        if existing is None:
+            k.enroll = old.enroll
+        k.features = k.features or old.features
+        k.last_seen = max(k.last_seen, old.last_seen)
+        k.sessions += old.sessions
+        self.kiosks[device_id] = k
+        self.save()
+        return picked
+
     def register(self, device_id: str, name: str, version: str, ws: web.WebSocketResponse,
                  model: str = "", enroll: bool = False, features: dict[str, Any] | None = None) -> Kiosk:
         now = time.time()
@@ -119,15 +148,23 @@ class Hub:
             self.save()
             self.publish({"type": "kiosk", **k.public()})
 
-    def update(self, device_id: str, enroll: bool, features: dict[str, Any] | None = None) -> None:
+    def update(self, device_id: str, enroll: bool, features: dict[str, Any] | None = None,
+               name: str | None = None) -> bool:
         k = self.kiosks.get(device_id)
-        if k is None or (k.enroll == enroll and (features is None or k.features == features)):
-            return
+        if k is None:
+            return False
+        clean_name = name.strip() if isinstance(name, str) and name.strip() else None
+        renamed = clean_name is not None and k.name != clean_name
+        if not renamed and k.enroll == enroll and (features is None or k.features == features):
+            return False
+        if clean_name is not None:
+            k.name = clean_name
         k.enroll = enroll
         if features is not None:
             k.features = features
         self.save()
         self.publish({"type": "kiosk", **k.public()})
+        return renamed
 
     # ── access ────────────────────────────────────────────────────────────
 

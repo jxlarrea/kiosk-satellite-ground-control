@@ -104,19 +104,32 @@ export async function render({ id }) {
   const [{ kiosks }, { people }, status] = await Promise.all([api("api/kiosks"), api("api/people"), api("api/status")]);
   const kiosk = kiosks.find((k) => k.device_id === id) || kiosks[0];
   const listChips = new Map();
+  const listNames = new Map();
+  const listModels = new Map();
+  const updateList = (k) => {
+    listChips.get(k.device_id)?.replaceChildren(stateDot(k));
+    const title = listNames.get(k.device_id);
+    if (title) title.textContent = k.name;
+    const sub = listModels.get(k.device_id);
+    if (sub) sub.textContent = k.model || "Unknown model";
+  };
 
   const list = kiosks.length
     ? kiosks.map((k) => {
         const c = h("span", { class: "ico" }, stateDot(k));
+        const title = h("div", { class: "rt" }, k.name);
+        const sub = h("div", { class: "rd" }, k.model || "Unknown model");
         listChips.set(k.device_id, c);
+        listNames.set(k.device_id, title);
+        listModels.set(k.device_id, sub);
         return h("a", { class: `row nowrap ${k === kiosk ? "sel" : ""}`, href: `#/kiosks/${encodeURIComponent(k.device_id)}` },
           h("span", { class: "ico" }, icon("screen", 24)),
-          h("div", { class: "grow" }, h("div", { class: "rt" }, k.name), h("div", { class: "rd" }, k.model || "Unknown model")),
+          h("div", { class: "grow" }, title, sub),
           c);
       })
     : [h("div", { class: "empty" }, "No kiosks yet. A kiosk shows up here once Kiosk Satellite connects to Ground Control.")];
 
-  const out = kiosk ? await detail(kiosk, people, status, (k) => listChips.get(k.device_id)?.replaceChildren(stateDot(k))) : null;
+  const out = kiosk ? await detail(kiosk, people, status, updateList, (id2) => listChips.has(id2)) : null;
   return {
     nodes: [
       shell("kiosks"),
@@ -133,7 +146,7 @@ export async function render({ id }) {
   };
 }
 
-async function detail(kiosk, people, status, onKiosk) {
+async function detail(kiosk, people, status, onKiosk, hasKiosk) {
   const device = kiosk.device_id;
   const q = `device_id=${encodeURIComponent(device)}`;
   const [{ sessions }, voice, looks] = await Promise.all([
@@ -143,9 +156,15 @@ async function detail(kiosk, people, status, onKiosk) {
   const last = voice.sessions[0];
   const days = looks[device] || [];
 
+  const headName = h("div", { class: "hname" }, kiosk.name);
+  const headModel = h("div", { class: "rd" }, kiosk.model || "Unknown model");
+  const versionVal = h("span", { class: "val" }, kiosk.version || "Unknown");
   const state = h("span");
   const connection = h("span", { class: "val" });
   const drawState = () => {
+    headName.textContent = kiosk.name;
+    headModel.textContent = kiosk.model || "Unknown model";
+    versionVal.textContent = kiosk.version || "Unknown";
     state.replaceChildren(kioskChip(kiosk));
     connection.textContent = kiosk.connected
       ? `Connected ${ago(kiosk.connected_at)}.`
@@ -222,11 +241,23 @@ async function detail(kiosk, people, status, onKiosk) {
   const events = socket("api/events", { type: "listen" });
   events.addEventListener("message", (m) => {
     const e = JSON.parse(m.data);
+    if (e.type === "kiosk_migrated") {
+      if (e.old_id === device) location.hash = `#/kiosks/${encodeURIComponent(e.device_id)}`;
+      else again();
+      return;
+    }
     if (e.type === "kiosk" && e.device_id === device) {
+      const wasAccess = kiosk.access;
       const was = [kiosk.access, JSON.stringify(kiosk.features), kiosk.enroll].join();
       Object.assign(kiosk, e);
+      if (kiosk.access !== wasAccess) { again(); return; }
       drawState();
       if ([kiosk.access, JSON.stringify(kiosk.features), kiosk.enroll].join() !== was) drawFeatures();
+      return;
+    }
+    if (e.type === "kiosk") {
+      if (hasKiosk?.(e.device_id)) onKiosk(e);
+      else again();
       return;
     }
     if (e.device_id !== device) return;
@@ -334,10 +365,10 @@ async function detail(kiosk, people, status, onKiosk) {
     h("div", { class: "card" },
       h("div", { class: "head" },
         h("span", { class: "kioskmark" }, icon("screen", 32)),
-        h("div", { class: "grow" }, h("div", { class: "hname" }, kiosk.name), h("div", { class: "rd" }, kiosk.model || "Unknown model")),
+        h("div", { class: "grow" }, headName, headModel),
         state),
       row("Connection", null, connection),
-      row("Kiosk Satellite", null, h("span", { class: "val" }, kiosk.version || "Unknown"))),
+      row("Kiosk Satellite", null, versionVal)),
     section("Voice Match"),
     features,
     section("Vision Match"),

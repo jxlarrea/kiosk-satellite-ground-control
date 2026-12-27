@@ -10,7 +10,7 @@ This page lists every kiosk running Kiosk Satellite that has connected to Ground
 2. Kiosks on the same network discover Ground Control automatically. The kiosk signs in with the Home Assistant token it already has, so there is nothing else to enter.
 3. The kiosk shows up on the Kiosks page with **Waiting for approval**. Open it and choose **Approve**.
 
-Until it is approved, a kiosk gets no names, voices or faces and can't use Voice Match or Vision Match. Its status row in Kiosk Satellite shows **Waiting for approval**. **Decline** blocks the kiosk and its status row shows **Declined**.
+Until it is approved, a kiosk gets no names, voices or faces and can't use Voice Match or Vision Match. Its status row in Kiosk Satellite shows **Waiting for approval**. **Decline** blocks the kiosk and its status row shows **Declined**. Renaming a kiosk in Kiosk Satellite updates its name on the Kiosks page and keeps its approval.
 
 **Remove access** on an approved kiosk takes it back to waiting for approval. It stops using Voice Match and Vision Match until you approve it again.
 

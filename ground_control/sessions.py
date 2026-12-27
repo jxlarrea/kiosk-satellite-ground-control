@@ -504,6 +504,62 @@ class SessionStore:
         with self._lock:
             self._db.execute("DELETE FROM vision_days WHERE device_id = ?", (device_id,))
 
+    def rekey_device(self, old_id: str, new_id: str, name: str | None = None) -> None:
+        """Move saved sessions and daily look counts from ``old_id`` to ``new_id``."""
+        if not old_id or not new_id or old_id == new_id:
+            return
+        clean_name = name.strip() if isinstance(name, str) and name.strip() else None
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, device_name, listing, record FROM sessions WHERE device_id = ?",
+                (old_id,),
+            ).fetchall()
+            for sid, prev_name, raw_listing, raw_record in rows:
+                next_name = clean_name or prev_name
+                lst = json.loads(raw_listing)
+                rec = json.loads(raw_record)
+                lst["device_id"] = new_id
+                rec["device_id"] = new_id
+                if next_name:
+                    lst["device_name"] = next_name
+                    rec["device_name"] = next_name
+                self._db.execute(
+                    "UPDATE sessions SET device_id = ?, device_name = ?, listing = ?, record = ? WHERE id = ?",
+                    (new_id, next_name, json.dumps(lst), json.dumps(rec), sid),
+                )
+            days = self._db.execute(
+                "SELECT day, looks, empty, sessions FROM vision_days WHERE device_id = ?",
+                (old_id,),
+            ).fetchall()
+            for day, looks, empty, sess in days:
+                self._db.execute(
+                    "INSERT INTO vision_days (device_id, day, looks, empty, sessions) VALUES (?,?,?,?,?)"
+                    " ON CONFLICT (device_id, day) DO UPDATE SET looks = looks + excluded.looks,"
+                    " empty = empty + excluded.empty, sessions = sessions + excluded.sessions",
+                    (new_id, day, looks, empty, sess),
+                )
+            self._db.execute("DELETE FROM vision_days WHERE device_id = ?", (old_id,))
+
+    def rename_device(self, device_id: str, name: str) -> None:
+        """Update ``device_name`` on saved sessions for ``device_id`` after a rename."""
+        clean_name = name.strip() if isinstance(name, str) else ""
+        if not device_id or not clean_name:
+            return
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, listing, record FROM sessions WHERE device_id = ? AND COALESCE(device_name, '') != ?",
+                (device_id, clean_name),
+            ).fetchall()
+            for sid, raw_listing, raw_record in rows:
+                lst = json.loads(raw_listing)
+                rec = json.loads(raw_record)
+                lst["device_name"] = clean_name
+                rec["device_name"] = clean_name
+                self._db.execute(
+                    "UPDATE sessions SET device_name = ?, listing = ?, record = ? WHERE id = ?",
+                    (clean_name, json.dumps(lst), json.dumps(rec), sid),
+                )
+
     def prune(self) -> None:
         with self._lock:
             self._db.execute("DELETE FROM vision_days WHERE day < ?",

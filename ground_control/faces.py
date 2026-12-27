@@ -159,6 +159,30 @@ class Faces:
     def has_face(self, person_id: str) -> bool:
         return bool(self.enrollments(person_id))
 
+    def update_device(self, device_id: str, *, new_id: str | None = None, name: str | None = None) -> None:
+        """Update the recorded ``device_id`` or ``device_name`` on saved face enrollments."""
+        if not device_id or (not new_id and not name) or not self.dir.is_dir():
+            return
+        clean_name = name.strip() if isinstance(name, str) and name.strip() else None
+        with self._lock:
+            for pdir in self.dir.iterdir():
+                if not pdir.is_dir() or pdir == self.prints_dir:
+                    continue
+                records = self.enrollments(pdir.name)
+                changed = False
+                for r in records:
+                    src = r.get("source")
+                    if not isinstance(src, dict) or src.get("device_id") != device_id:
+                        continue
+                    if new_id and src.get("device_id") != new_id:
+                        src["device_id"] = new_id
+                        changed = True
+                    if clean_name and src.get("device_name") != clean_name:
+                        src["device_name"] = clean_name
+                        changed = True
+                if changed:
+                    self._write_records(pdir.name, records)
+
     def enroll(self, person_id: str, crops: list[np.ndarray], embedders: dict[str, FaceEmbedder],
                source: dict[str, Any] | None = None) -> dict[str, Any]:
         """Keep the crops as a new enrollment and fold them into every loaded model's faceprint."""

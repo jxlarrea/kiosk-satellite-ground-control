@@ -8,6 +8,7 @@ All notable changes to Kiosk Satellite Ground Control are documented here.
 - **KS-AEC echo cancellation label on Session pages.** Session pages now show **KS-AEC** when Kiosk Satellite reports `ks_aec`, while earlier sessions that ran GTCRN continue showing **GTCRN**.
 
 ### Fixes
+- **Renaming a kiosk in Kiosk Satellite added a new pending kiosk instead of updating its entry (#52, #9).** Kiosks were identified by their device or mDNS name, so renaming a kiosk added a second entry waiting for approval and two identical devices with the same default name shared one entry. With the matching Kiosk Satellite update, each kiosk is identified by its persistent device ID and its name is only a label. Existing name-based entries, their saved sessions, their Vision Match look counts and their voice and face enrollment records migrate to the device ID automatically when the kiosk reconnects without needing approval again. Later renames update the existing entry and saved session names in place.
 - **Weekly backup retry test failed near Sunday 03:00.** `test_a_failed_weekly_backup_is_tried_again_later` used the real clock and crossed the default Sunday 03:00 weekly schedule slot when run during the 7 hours before it. The test now pins the clock to a fixed weekday timestamp.
 
 ## v2026.12.17 - 2026-12-23

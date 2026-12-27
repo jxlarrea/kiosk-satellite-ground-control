@@ -1317,6 +1317,28 @@ async def enroll_ws(request: web.Request) -> web.WebSocketResponse:
 
 # ── kiosks and live events ────────────────────────────────────────────────
 
+def _legacy_ids(value: Any, device_id: str) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for item in value[:8]:
+        if isinstance(item, str) and 0 < len(item) <= 80 and item != device_id and item not in out:
+            out.append(item)
+    return out
+
+
+def _rekey_device(vm: GroundControl, old_id: str, new_id: str, name: str) -> None:
+    vm.sessions.rekey_device(old_id, new_id, name)
+    vm.people.update_device(old_id, new_id=new_id, name=name)
+    vm.faces.update_device(old_id, new_id=new_id, name=name)
+
+
+def _rename_device(vm: GroundControl, device_id: str, name: str) -> None:
+    vm.sessions.rename_device(device_id, name)
+    vm.people.update_device(device_id, name=name)
+    vm.faces.update_device(device_id, name=name)
+
+
 async def kiosk_ws(request: web.Request) -> web.WebSocketResponse:
     vm = request.app[VM]
     nonce = challenge()
@@ -1331,7 +1353,19 @@ async def kiosk_ws(request: web.Request) -> web.WebSocketResponse:
     if not request.app[CLIENTS].verify(nonce, device_id, hello.get("proof")):
         await _refuse(request, ws, "not_kiosk_satellite", f"{device_id} did not prove it is Kiosk Satellite")
         return ws
-    k = vm.hub.register(device_id, str(hello.get("name") or device_id), str(hello.get("version") or ""), ws,
+    name = str(hello.get("name") or "").strip() or device_id
+    migrated = vm.hub.migrate(device_id, _legacy_ids(hello.get("legacy_ids"), device_id))
+    if migrated:
+        if migrated in vm.at_kiosk:
+            vm.at_kiosk[device_id] = vm.at_kiosk.pop(migrated)
+        await vm.run(_rekey_device, vm, migrated, device_id, name)
+        vm.hub.publish({"type": "kiosk_migrated", "old_id": migrated, "device_id": device_id})
+        _LOG.info("kiosk %s migrated from %s to %s", name, migrated, device_id)
+    prev = vm.hub.kiosks.get(device_id)
+    if not migrated and prev is not None and prev.name != name:
+        _LOG.info("kiosk %s renamed to %s", prev.name, name)
+        await vm.run(_rename_device, vm, device_id, name)
+    k = vm.hub.register(device_id, name, str(hello.get("version") or ""), ws,
                         model=str(hello.get("model") or ""), enroll=hello.get("enroll") is True,
                         features=_features(hello.get("features")))
     _LOG.info("kiosk %s connected from %s: %s, Kiosk Satellite %s, enrollment %s%s", k.name, request.remote,
@@ -1347,7 +1381,7 @@ async def kiosk_ws(request: web.Request) -> web.WebSocketResponse:
                 break  # deleted on the Kiosks page
             vm.hub.seen(device_id)
             if msg.type == WSMsgType.TEXT:
-                _from_kiosk(vm, device_id, msg.data)
+                await _from_kiosk(vm, device_id, msg.data)
     finally:
         vm.hub.unregister(device_id, ws)
         _LOG.info("kiosk %s disconnected%s", k.name, f" ({ws.close_code})" if ws.close_code else "")
@@ -1382,7 +1416,7 @@ async def _people(vm: GroundControl) -> dict[str, Any]:
             **describe_install(bool(vm.cfg.supervisor_token), vm.active.on_gpu, vm.gpu)}
 
 
-def _from_kiosk(vm: GroundControl, device_id: str, data: str) -> None:
+async def _from_kiosk(vm: GroundControl, device_id: str, data: str) -> None:
     try:
         msg = json.loads(data)
     except ValueError:
@@ -1392,8 +1426,14 @@ def _from_kiosk(vm: GroundControl, device_id: str, data: str) -> None:
     if msg.get("type") == "settings":
         before = vm.hub.kiosks.get(device_id)
         was = before.enroll if before else None
+        was_name = before.name if before else None
+        raw_name = msg.get("name")
+        clean_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
+        if before is not None and clean_name is not None and clean_name != was_name:
+            _LOG.info("kiosk %s renamed to %s", was_name, clean_name)
+            await vm.run(_rename_device, vm, device_id, clean_name)
         features = _features(msg.get("features"))
-        vm.hub.update(device_id, msg.get("enroll") is True, features)
+        vm.hub.update(device_id, msg.get("enroll") is True, features, name=clean_name)
         _check_features(vm, device_id, features)
         if was != (msg.get("enroll") is True):
             _LOG.info("kiosk %s: enrollment %s", _kiosk_name(vm, device_id), "allowed" if msg.get("enroll") is True else "off")
