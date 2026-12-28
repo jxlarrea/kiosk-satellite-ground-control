@@ -232,7 +232,7 @@ function wakeWordStep(p, word) {
   return [title, `The first ${Number(p.t).toFixed(2)} s was still ${name} and was left out. Finding it took ${p.ms} ms. ${how}`, p.t];
 }
 
-/** A recording to play. ``info`` is what its spectrogram needs. */
+/** A recording to play with its spectrogram, which ``analysis`` draws. */
 function player(path, title, length, note = null) {
   const audio = new Audio();
   const btn = h("button", { class: "play", type: "button", "aria-label": `Play ${title.toLowerCase()}` }, icon("play", 20));
@@ -259,8 +259,8 @@ function player(path, title, length, note = null) {
     else { audio.pause(); show(false); }
   });
   audio.addEventListener("ended", () => { show(false); info.spec.classList.remove("on"); });
-  info.row = h("div", { class: "row nowrap" }, btn, h("div", { class: "grow" }, h("div", { class: "rt" }, title), note ? h("div", { class: "rd" }, note) : null),
-    h("span", { class: "val" }, length));
+  info.row = h("div", { class: "row nowrap audio" }, btn, h("div", { class: "grow" },
+    h("div", { class: "ahead" }, h("span", { class: "rt" }, title), h("span", { class: "val" }, length)), note ? h("div", { class: "rd" }, note) : null, info.spec));
   return info;
 }
 
@@ -316,7 +316,7 @@ function heardAt(t, released, lead = 0) {
   return released.length ? released[released.length - 1][1] : 0;
 }
 
-// The levels under the spectrograms and what each means.
+// The levels under the recordings and what each means.
 const LEVELS = [
   ["over", "Speech over noise", "dB", "How far the speech stood over the noise floor. The higher it is, the clearer the voice was over the room."],
   ["peak", "Peak", "dBFS", "The loudest single sample. At 0 dBFS the audio clipped, which distorts it."],
@@ -331,8 +331,8 @@ function num(v) {
   return r < 0 ? `\u2212${(-r).toFixed(1)}` : r.toFixed(1);
 }
 
-/** Each recording's spectrogram, all against the loudest sound the kiosk heard, so
- * what was left out or removed shows up dark, and their levels side by side. */
+/** Draw each recording's spectrogram, all against the loudest sound the kiosk heard, so
+ * what was left out or removed shows up dark. Returns their levels side by side. */
 async function analysis(rows, raw) {
   const got = await Promise.all(rows.map((r) => (r.path.endsWith("/audio/raw") && raw ? raw : audioBytes(r.path)).then((buf) => {
     r.buf = buf;
@@ -341,16 +341,18 @@ async function analysis(rows, raw) {
   }).catch(() => null)));
   const kept = got.filter(Boolean);
   const top = Math.max(-Infinity, ...kept.map((x) => x.a.max));
-  if (!kept.length || !Number.isFinite(top)) return h("div", { class: "empty" }, "That audio wasn't kept.");
-  for (const { r, a } of kept) draw(r.canvas, a, top);
+  const drawn = Number.isFinite(top) ? kept : [];
+  for (const { r, a } of drawn) draw(r.canvas, a, top);
+  // No strip for a recording that wasn't kept.
+  for (const r of rows) if (!drawn.some((x) => x.r === r)) r.spec.remove();
   const cols = kept.filter((x) => x.l);
   const cell = (key, unit, l) => h("td", { class: key === "peak" && l.clipped ? "bad" : "" },
     `${key === "over" && Math.round(l.over * 10) > 0 ? "+" : ""}${num(l[key])} ${unit}`, key === "peak" && l.clipped ? ", clipped" : null);
-  return h("div", {}, h("div", { class: "specs" }, kept.map(({ r }) => h("div", {}, h("div", { class: "specl" }, r.title), r.spec))),
-    cols.length ? h("table", { class: "mini" },
-      h("thead", {}, h("tr", {}, h("th", { scope: "col" }, tip("the levels", [...LEVELS.map(([, label, , about]) => `${label}: ${about}`),
-        "dBFS counts down from 0, the loudest a recording can be."])), cols.map(({ r }) => h("th", { scope: "col" }, r.short)))),
-      h("tbody", {}, LEVELS.map(([key, label, unit]) => h("tr", {}, h("td", {}, label), cols.map(({ l }) => cell(key, unit, l)))))) : null);
+  if (!cols.length) return null;
+  return h("table", { class: "mini levels" },
+    h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Levels ", tip("the levels", [...LEVELS.map(([, label, , about]) => `${label}: ${about}`),
+      "dBFS counts down from 0, the loudest a recording can be."])), cols.map(({ r }) => h("th", { scope: "col" }, r.short)))),
+    h("tbody", {}, LEVELS.map(([key, label, unit]) => h("tr", {}, h("td", {}, label), cols.map(({ l }) => cell(key, unit, l))))));
 }
 
 // How a turn started, when it wasn't a wake word.
@@ -485,14 +487,9 @@ export async function render({ id }) {
       };
     }
   }
-  const closer = h("div", {}, h("div", { class: "empty" }, "Reading the audio"));
-  const deep = audios.length ? fold("Spectrogram and levels", closer) : null;
-  // Only once it is opened: it downloads every recording.
-  deep?.addEventListener("toggle", async () => {
-    if (!deep.open || deep.dataset.asked) return;
-    deep.dataset.asked = "1";
-    closer.replaceChildren(await analysis(audios, raw?.catch(() => audioBytes(`api/sessions/${id}/audio/raw`))));
-  });
+  const levels = h("div");
+  // After the page is on screen: it downloads every recording.
+  if (audios.length) setTimeout(async () => levels.replaceChildren(...[await analysis(audios, raw?.catch(() => audioBytes(`api/sessions/${id}/audio/raw`)))].filter(Boolean)));
 
   // ── Use this voice ──────────────────────────────────────────────────────
   const addTo = async (personId) => {
@@ -523,7 +520,7 @@ export async function render({ id }) {
       h("div", { class: "cols" },
         section("What happened", stepList(steps(record))),
         h("div", { class: "stack" },
-          section("Audio", card(audios.length ? audios.map((a) => a.row) : h("div", { class: "empty" }, "No audio was kept for this session."), deep), { help: about.length ? about : null }),
+          section("Audio", card(audios.length ? audios.map((a) => a.row) : h("div", { class: "empty" }, "No audio was kept for this session."), levels), { help: about.length ? about : null }),
           section("Details", details(record, people)))),
     ],
     cleanup: () => audios.forEach(({ audio }) => { audio.pause(); if (audio.src) URL.revokeObjectURL(audio.src); }),

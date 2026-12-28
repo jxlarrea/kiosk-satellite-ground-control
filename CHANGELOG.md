@@ -13,7 +13,7 @@ All notable changes to Kiosk Satellite Ground Control are documented here.
 - **New web app design.** Every page of the Ground Control app has been redesigned with the look of Kiosk Satellite's settings. Long explanations are now behind a question mark next to each setting and long lists are folded or split into pages.
   - **Overview** shows only what needs your attention, every kiosk, today's numbers and the latest sessions. Kiosks waiting for approval can be approved there.
   - **Kiosks** and **People** show tiles. Each kiosk's page has **Live**, **Features**, **History** and **Backups** tabs.
-  - **Sessions** is a table with filters and pages. A session's page starts with the conversation. The voice scores, the spectrogram, every step and every look open when you need them.
+  - **Sessions** is a table with filters and pages. A session's page starts with the conversation and shows the spectrogram of each recording. The voice scores, every step and every look open when you need them.
   - **Settings** has **Voice Match**, **Vision Match**, **Fleet**, **Backups**, **System** and **Logs** tabs. The thresholds and Hand sensitivity are under **Fine tuning**. **General** is now **System** and **Logs** moved there from the main menu.
   - The theme can be set to light or dark.
 

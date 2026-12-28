@@ -65,11 +65,25 @@ function stretches(looks, total, what) {
   return out;
 }
 
+/** Call ``fit(width)`` once ``el`` is on screen and each time its width changes. */
+function onWidth(el, fit) {
+  let last = 0;
+  new ResizeObserver(() => {
+    const width = el.clientWidth;
+    if (width && width !== last) { last = width; fit(width); }
+  }).observe(el);
+}
+
 function spanLane(label, spans, total) {
   const track = h("div", { class: "spant" }, spans.map((s) => h("span", { class: `span ${s.cls}`, title: `${s.from.toFixed(1)} to ${s.to.toFixed(1)} s: ${s.text}`,
     style: { left: `${(s.from / total) * 100}%`, width: `${((s.to - s.from) / total) * 100}%` } }, h("b", {}, s.text))));
   // Words only where they fit. The others still have them on hover.
-  requestAnimationFrame(() => { for (const b of track.querySelectorAll("b")) if (b.offsetWidth > b.parentNode.clientWidth) b.remove(); });
+  onWidth(track, (width) => spans.forEach((s, i) => {
+    const span = track.children[i];
+    const b = span.firstChild;
+    b.style.visibility = b.offsetWidth > span.clientWidth ? "hidden" : "";
+    span.classList.toggle("thin", ((s.to - s.from) / total) * width < 3);
+  }));
   return h("div", { class: "lane" }, h("span", { class: "lanel" }, label), track);
 }
 
@@ -77,13 +91,13 @@ function spanLane(label, spans, total) {
  * the one before it drops to a second row. */
 function kioskLane(outcomes, total) {
   const track = h("div", { class: "pills" }, outcomes.map((e) => h("span", { class: `vpill ${e.type === "gesture" ? "g" : ""}`,
-    title: `${e.t} s: ${outcomeLabel(e)}`, style: { left: `${(e.t / total) * 100}%` } }, outcomeLabel(e))));
-  requestAnimationFrame(() => {
-    const width = track.clientWidth;
+    title: `${e.t} s: ${outcomeLabel(e)}` }, outcomeLabel(e))));
+  onWidth(track, (width) => {
     const ends = [-Infinity, -Infinity];
-    for (const pill of track.children) {
+    outcomes.forEach((e, i) => {
+      const pill = track.children[i];
       const w = pill.offsetWidth;
-      let x = Math.max(0, Math.min(pill.offsetLeft, width - w));
+      let x = Math.max(0, Math.min((e.t / total) * width, width - w));
       let at = ends.findIndex((end) => x >= end + 6);
       if (at < 0) {
         at = ends[0] <= ends[1] ? 0 : 1;
@@ -92,8 +106,8 @@ function kioskLane(outcomes, total) {
       ends[at] = x + w;
       pill.style.left = `${x}px`;
       pill.style.top = `${at * 32}px`;
-    }
-    if (ends[1] === -Infinity) track.classList.add("one");
+    });
+    track.classList.toggle("one", ends[1] === -Infinity);
   });
   return h("div", { class: "lane" }, h("span", { class: "lanel" }, "Kiosk"), track);
 }
