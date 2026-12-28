@@ -18,6 +18,7 @@ import logging
 import math
 import re
 import time
+from collections.abc import Iterable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ from .audio import float_to_pcm16, pcm16_to_float, read_wav, wav_bytes
 from .auth import TokenCheck, bearer
 from .clients import ClientCheck, challenge
 from .enroll import GuidedEnrollment
+from .fleet import FleetDashboardError, FleetError
 from .install import describe as describe_install
 from .models import SPEAKER_MODELS
 from .login import HomeAssistantLogin, LoginError
@@ -107,7 +109,7 @@ async def require_token(request: web.Request, handler):
     public = request.path in ("/", "/health") or request.path.startswith(("/static/", "/auth/"))
     if public or request.path in SOCKETS:
         return await handler(request)
-    ok = await _signed_in(request)
+    ok = await _signed_in(request, web_ui=not request.path.startswith("/api/fleet/kiosk/"))
     if ok:
         return await handler(request)
     if ok is None:
@@ -175,13 +177,14 @@ async def _kiosk_start(request: web.Request) -> tuple[web.WebSocketResponse, dic
 
 
 def _features(value: Any) -> dict[str, Any] | None:
-    """The Voice Match and Vision Match settings a kiosk says it has on, kept to what the Kiosks page shows."""
+    """The Voice Match, Vision Match and Fleet Management settings a kiosk says it has on."""
     if not isinstance(value, dict):
         return None
     out: dict[str, Any] = {k: value[k] is True for k in
                            ("voice_match", "trimming", "isolation", "wake_word_aligner", "speaker_sensor", "show_speaker",
                             "vision_match", "face_detection", "hand_gestures", "face_recognition",
-                            "dismiss_on_face", "postpone_on_face", "face_confirms_voice") if k in value}
+                            "dismiss_on_face", "postpone_on_face", "face_confirms_voice",
+                            "fleet_management", "settings_sync", "automatic_backups", "fleet_leader") if k in value}
     gestures = value.get("finger_gestures")
     if isinstance(gestures, int) and not isinstance(gestures, bool) and 0 <= gestures <= 100:
         out["finger_gestures"] = gestures
@@ -190,6 +193,9 @@ def _features(value: Any) -> dict[str, Any] | None:
     people = value.get("people")
     if isinstance(people, list):
         out["people"] = [p for p in people if isinstance(p, str)][:50]
+    follows = value.get("fleet_follows")
+    if isinstance(follows, str) and 0 < len(follows) <= 120:
+        out["fleet_follows"] = follows
     return out
 
 
@@ -1331,12 +1337,14 @@ def _rekey_device(vm: GroundControl, old_id: str, new_id: str, name: str) -> Non
     vm.sessions.rekey_device(old_id, new_id, name)
     vm.people.update_device(old_id, new_id=new_id, name=name)
     vm.faces.update_device(old_id, new_id=new_id, name=name)
+    vm.fleet.migrate_device(old_id, new_id, name)
 
 
 def _rename_device(vm: GroundControl, device_id: str, name: str) -> None:
     vm.sessions.rename_device(device_id, name)
     vm.people.update_device(device_id, name=name)
     vm.faces.update_device(device_id, name=name)
+    vm.fleet.rename_device(device_id, name)
 
 
 async def kiosk_ws(request: web.Request) -> web.WebSocketResponse:
@@ -1367,7 +1375,8 @@ async def kiosk_ws(request: web.Request) -> web.WebSocketResponse:
         await vm.run(_rename_device, vm, device_id, name)
     k = vm.hub.register(device_id, name, str(hello.get("version") or ""), ws,
                         model=str(hello.get("model") or ""), enroll=hello.get("enroll") is True,
-                        features=_features(hello.get("features")))
+                        features=_features(hello.get("features")),
+                        fleet_id=str(hello.get("fleet_id") or "").strip()[:120])
     _LOG.info("kiosk %s connected from %s: %s, Kiosk Satellite %s, enrollment %s%s", k.name, request.remote,
               k.model or "unknown model", k.version or "unknown version", "allowed" if k.enroll else "off",
               "" if k.access == "approved" else f", {'waiting for approval' if k.access == 'pending' else 'declined'}")
@@ -1398,8 +1407,31 @@ async def _send_access(request: web.Request, device_id: str) -> None:
         ticket = vm.hub.issue_ticket(device_id)
         await vm.hub.send(device_id, {"type": "ticket", "ticket": ticket})
         await vm.hub.send(device_id, await _people_message(request))
+        asyncio.get_running_loop().create_task(_after_kiosk_ready(vm, device_id))
     else:
         await vm.hub.send(device_id, {"type": k.access})
+
+
+async def _after_kiosk_ready(vm: GroundControl, device_id: str) -> None:
+    k = vm.hub.kiosks.get(device_id)
+    if k is None or not k.connected or k.access != "approved":
+        return
+    vm.fleet.observe_kiosk(k)
+    f = k.features or {}
+    if f.get("fleet_management") and f.get("settings_sync"):
+        promo = vm.fleet.pending_promotion_for_device(device_id)
+        step_down = vm.fleet.superseded_step_down(k)
+        if promo is not None:
+            await vm.hub.send(device_id, {
+                "type": "fleet_promote",
+                "fleet_id": promo["fleet_id"],
+                "vault_id": promo["vault_id"],
+            })
+        elif step_down is not None:
+            await vm.hub.send(device_id, {"type": "fleet_step_down", **step_down})
+        elif vm.fleet.has_fleet() or f.get("fleet_leader") is True:
+            await vm.hub.send(device_id, {"type": "fleet_nudge", "reason": "connected"})
+    await vm.fleet.check_kiosk(vm.hub, device_id)
 
 
 async def _people_message(request: web.Request) -> dict[str, Any]:
@@ -1427,16 +1459,23 @@ async def _from_kiosk(vm: GroundControl, device_id: str, data: str) -> None:
         before = vm.hub.kiosks.get(device_id)
         was = before.enroll if before else None
         was_name = before.name if before else None
+        was_follows = str((before.features or {}).get("fleet_follows") or "") if before else ""
         raw_name = msg.get("name")
         clean_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
         if before is not None and clean_name is not None and clean_name != was_name:
             _LOG.info("kiosk %s renamed to %s", was_name, clean_name)
             await vm.run(_rename_device, vm, device_id, clean_name)
         features = _features(msg.get("features"))
-        vm.hub.update(device_id, msg.get("enroll") is True, features, name=clean_name)
+        vm.hub.update(device_id, msg.get("enroll") is True, features, name=clean_name,
+                      fleet_id=msg.get("fleet_id") if isinstance(msg.get("fleet_id"), str) else None)
+        now_k = vm.hub.kiosks.get(device_id)
+        if was_follows and not features.get("fleet_follows") and now_k is not None:
+            await vm.run(vm.fleet.follower_leave, now_k, now_k.fleet_id or device_id, was_follows)
         _check_features(vm, device_id, features)
         if was != (msg.get("enroll") is True):
             _LOG.info("kiosk %s: enrollment %s", _kiosk_name(vm, device_id), "allowed" if msg.get("enroll") is True else "off")
+        await _after_kiosk_ready(vm, device_id)
+        vm.hub.publish({"type": "fleet"})
     elif msg.get("type") == "enroll_error":
         _LOG.warning("kiosk %s could not start an enrollment: %s %s", _kiosk_name(vm, device_id),
                      msg.get("code") or "refused", msg.get("message") or "")
@@ -1688,6 +1727,451 @@ async def backup_delete(request: web.Request) -> web.Response:
     return web.Response(status=204)
 
 
+# ── fleet management & kiosk backups ──────────────────────────────────────
+
+def _require_approved_kiosk(request: web.Request) -> Any:
+    vm = request.app[VM]
+    device_id = request.headers.get("X-Kiosk-Device", "").strip()
+    ticket = request.headers.get("X-Kiosk-Ticket", "").strip()
+    if not vm.hub.ticket_ok(device_id, ticket):
+        raise web.HTTPForbidden(text="not an approved kiosk socket")
+    k = vm.hub.kiosks.get(device_id)
+    if k is None:
+        raise web.HTTPForbidden(text="unknown kiosk")
+    return k
+
+
+async def _nudge_fleet_members(
+    vm: GroundControl,
+    reason: str,
+    vault_id: str | None = None,
+    extra_fids: Iterable[str] = (),
+    extra_device_ids: Iterable[str] = (),
+    exclude_device_id: str | None = None,
+) -> None:
+    scoped = bool(vault_id) or bool(extra_fids) or bool(extra_device_ids)
+    targets = (
+        (vm.fleet.fleet_member_device_ids(vm.hub, vault_id, extra_fids=extra_fids) if (vault_id or extra_fids) else set())
+        | set(extra_device_ids)
+    ) if scoped else None
+    for k in list(vm.hub.kiosks.values()):
+        if k.device_id == exclude_device_id or k.access != "approved" or not k.connected:
+            continue
+        if targets is not None and k.device_id not in targets:
+            continue
+        f = k.features or {}
+        if f.get("fleet_management") and f.get("settings_sync"):
+            await vm.hub.send(k.device_id, {"type": "fleet_nudge", "reason": reason})
+
+
+async def fleet_get(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    return web.json_response(vm.fleet.public(vm.hub))
+
+
+async def fleet_settings_update(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    body = await _json(request)
+    try:
+        await vm.run(vm.fleet.update_config, body)
+    except (ValueError, TypeError) as err:
+        raise web.HTTPBadRequest(text=str(err)) from err
+    for k in list(vm.hub.kiosks.values()):
+        await vm.fleet.check_kiosk(vm.hub, k.device_id)
+    vm.hub.publish({"type": "fleet"})
+    return web.json_response(vm.fleet.public(vm.hub))
+
+
+async def fleet_promote(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    body = await _json(request)
+    device_id = str(body.get("device_id") or "").strip()
+    vault_id = str(body.get("vault_id") or "").strip() or None
+    target = vm.hub.kiosks.get(device_id)
+    if target is None:
+        raise web.HTTPNotFound(text="no such kiosk")
+    try:
+        info = await vm.run(vm.fleet.promote_leader, target, vault_id)
+    except FleetError as err:
+        raise web.HTTPConflict(text=str(err)) from err
+    old_id = info["old_leader_device_id"]
+    if old_id and old_id != device_id:
+        await vm.hub.send(old_id, {
+            "type": "fleet_step_down",
+            "leader_device_id": device_id,
+            "leader_name": info["new_leader_name"],
+        })
+    await vm.hub.send(device_id, {
+        "type": "fleet_promote",
+        "fleet_id": info["fleet_id"],
+        "vault_id": info["vault_id"],
+    })
+    await _nudge_fleet_members(vm, "leader_promoted", vault_id=info["vault_id"], exclude_device_id=device_id)
+    _LOG.info("promoted %s to fleet leader (%s)", target.name, info["vault_id"])
+    vm.hub.publish({"type": "fleet"})
+    return web.json_response(vm.fleet.public(vm.hub))
+
+
+async def fleet_rename(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    vault_id = request.match_info["vault_id"]
+    body = await _json(request)
+    raw_name = body.get("name")
+    if not isinstance(raw_name, str):
+        raise web.HTTPBadRequest(text="name must be a string")
+    ok = await vm.run(vm.fleet.rename_fleet, vault_id, raw_name)
+    if not ok:
+        raise web.HTTPNotFound(text="no such fleet")
+    vm.hub.publish({"type": "fleet"})
+    return web.json_response(vm.fleet.public(vm.hub))
+
+
+async def fleet_clear(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    vault_id = request.match_info.get("vault_id")
+    ok = await vm.run(vm.fleet.clear_fleet, vault_id)
+    if vault_id and not ok:
+        raise web.HTTPNotFound(text="no such fleet")
+    _LOG.info("cleared saved fleet state on Ground Control%s", f" ({vault_id})" if vault_id else "")
+    vm.hub.publish({"type": "fleet"})
+    return web.Response(status=204)
+
+
+async def kiosk_backups_list(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    device_id = request.match_info["device_id"]
+    if device_id not in vm.hub.kiosks:
+        raise web.HTTPNotFound(text="no such kiosk")
+    backups = await vm.run(vm.fleet.list_kiosk_backups, device_id)
+    return web.json_response({"backups": backups, "config": dict(vm.fleet.config)})
+
+
+async def kiosk_backup_now(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    device_id = request.match_info["device_id"]
+    k = vm.hub.kiosks.get(device_id)
+    if k is None:
+        raise web.HTTPNotFound(text="no such kiosk")
+    if k.access != "approved":
+        raise web.HTTPConflict(text="that kiosk isn't approved")
+    f = k.features or {}
+    if not (f.get("fleet_management") and f.get("automatic_backups")):
+        raise web.HTTPConflict(text="Automatic Backups is off on that kiosk")
+    if not await vm.hub.send(device_id, {"type": "fleet_backup_request", "kind": "manual"}):
+        raise web.HTTPConflict(text="that kiosk isn't connected")
+    _LOG.info("asked %s for a configuration backup", k.name)
+    return web.json_response({"sent": True}, status=202)
+
+
+async def kiosk_backup_download(request: web.Request) -> web.StreamResponse:
+    vm = request.app[VM]
+    device_id = request.match_info["device_id"]
+    name = request.match_info["name"]
+    path = vm.fleet.kiosk_backup_path(device_id, name)
+    if path is None:
+        raise web.HTTPNotFound(text="no such backup")
+    k = vm.hub.kiosks.get(device_id)
+    slug = re.sub(r"[^a-z0-9]+", "-", (k.name if k else device_id).lower()).strip("-") or "kiosk"
+    stamp = name.rsplit("-", 1)[-1]
+    download_name = f"kiosk-satellite-{slug}-{stamp}"
+    return web.FileResponse(path, headers={
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+        "Content-Disposition": f'attachment; filename="{download_name}"',
+    })
+
+
+async def kiosk_backup_delete(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    device_id = request.match_info["device_id"]
+    name = request.match_info["name"]
+    if not await vm.run(vm.fleet.delete_kiosk_backup, device_id, name):
+        raise web.HTTPNotFound(text="no such backup")
+    vm.hub.publish({"type": "kiosk_backup", "device_id": device_id})
+    return web.Response(status=204)
+
+
+async def fleet_kiosk_leader_sync(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    kiosk = _require_approved_kiosk(request)
+    body = await _json(request)
+    out = await vm.run(vm.fleet.leader_sync, kiosk, body)
+    if out.get("step_down"):
+        await vm.hub.send(kiosk.device_id, {
+            "type": "fleet_step_down",
+            "leader_device_id": out["leader_device_id"],
+            "leader_name": out["leader_name"],
+        })
+        return web.json_response(out)
+    if out.get("nudge_followers"):
+        await _nudge_fleet_members(
+            vm,
+            "leader_sync",
+            vault_id=out.get("vault_id"),
+            extra_fids=out.get("removed_fids") or (),
+            exclude_device_id=kiosk.device_id,
+        )
+    vm.hub.publish({"type": "fleet"})
+    return web.json_response(out)
+
+
+async def fleet_kiosk_leader_disband(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    kiosk = _require_approved_kiosk(request)
+    disbanded = await vm.run(vm.fleet.leader_disband, kiosk)
+    if disbanded is not None:
+        await _nudge_fleet_members(
+            vm,
+            "leader_disbanded",
+            extra_fids=disbanded["follower_fids"],
+            extra_device_ids=disbanded["follower_device_ids"],
+            exclude_device_id=kiosk.device_id,
+        )
+        _LOG.info("leader %s disbanded fleet %s", kiosk.name, disbanded["vault_id"])
+        vm.hub.publish({"type": "fleet"})
+    return web.json_response({"ok": True})
+
+
+async def fleet_kiosk_promotion_bundle(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    kiosk = _require_approved_kiosk(request)
+    bundle = await vm.run(vm.fleet.promotion_bundle, kiosk)
+    if bundle is None:
+        raise web.HTTPConflict(text="this kiosk is not the promoted fleet leader")
+    return web.json_response({"ok": True, "data": bundle})
+
+
+async def fleet_kiosk_leader_action(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    kiosk = _require_approved_kiosk(request)
+    st = vm.fleet.fleet_led_by(kiosk.device_id)
+    if st is None:
+        raise web.HTTPForbidden(text="not a fleet leader")
+    body = await _json(request)
+    action = str(body.get("action") or "")
+    only_id = str(body.get("id") or "").strip()
+    if action == "install_apk":
+        sha = str(body.get("sha256") or "")
+        if vm.fleet.blob_path(sha) is None:
+            raise web.HTTPBadRequest(text="upload the APK blob first")
+        await vm.run(
+            vm.fleet.set_pending_apk,
+            kiosk.device_id,
+            sha,
+            str(body.get("version") or ""),
+            int(body.get("buildNumber") or 0),
+        )
+    by_fid = {(k.fleet_id or k.device_id): k for k in vm.hub.kiosks.values()}
+    started: list[str] = []
+    skipped: dict[str, str] = {}
+    for f in list(st.get("followers") or ()):
+        if not isinstance(f, dict) or not f.get("id"):
+            continue
+        fid = str(f["id"])
+        if only_id and fid != only_id:
+            continue
+        fname = str(f.get("name") or fid)
+        if not f.get("token"):
+            skipped[fname] = "not a follower yet"
+            continue
+        dev_id = str(f.get("device_id") or "")
+        target = vm.hub.kiosks.get(dev_id) if dev_id else by_fid.get(fid)
+        tf = (target.features or {}) if target else {}
+        if target is None or not target.connected or target.access != "approved":
+            continue
+        if not (tf.get("fleet_management") and tf.get("settings_sync")):
+            continue
+        if action == "update":
+            sent = await vm.hub.send(target.device_id, {"type": "fleet_update_now"})
+        elif action == "install_apk":
+            sent = await vm.hub.send(target.device_id, {
+                "type": "fleet_install_apk",
+                "sha256": str(body.get("sha256") or ""),
+                "version": str(body.get("version") or ""),
+                "buildNumber": int(body.get("buildNumber") or 0),
+            })
+        else:
+            sent = await vm.hub.send(target.device_id, {"type": "fleet_nudge", "reason": "sync_now"})
+        if sent:
+            started.append(fname)
+    return web.json_response({"ok": True, "data": {"started": started, "skipped": skipped}})
+
+
+async def fleet_kiosk_candidates(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    kiosk = _require_approved_kiosk(request)
+    my_fleet = vm.fleet.fleet_led_by(kiosk.device_id)
+    my_vid = my_fleet["vault_id"] if my_fleet else ""
+    my_fid = my_fleet["fleet_id"] if my_fleet else (kiosk.fleet_id or kiosk.device_id)
+    taken = {
+        str(f.get("id")) for f in ((my_fleet or {}).get("followers") or ())
+        if isinstance(f, dict) and (f.get("token") or f.get("invite"))
+    }
+    by_fid = {(k.fleet_id or k.device_id): k for k in vm.hub.kiosks.values()}
+    out = []
+    for k in vm.hub.kiosks.values():
+        if k.device_id == kiosk.device_id or k.access != "approved":
+            continue
+        f = k.features or {}
+        if not (f.get("fleet_management") and f.get("settings_sync")):
+            continue
+        fid = k.fleet_id or k.device_id
+        if fid in taken:
+            continue
+        led = vm.fleet.fleet_led_by(k.device_id)
+        fol = vm.fleet.fleet_for_follower(k, fid)
+        is_leader = (led is not None) or (f.get("fleet_leader") is True)
+        follows_name: str | None = None
+        if fol is not None and fol["vault_id"] != my_vid:
+            lk = vm.hub.kiosks.get(fol["leader_device_id"])
+            follows_name = (lk.name if lk else None) or fol["leader_name"] or fol["fleet_id"]
+        elif f.get("fleet_follows"):
+            raw_follows = str(f["fleet_follows"])
+            if raw_follows != my_fid:
+                lk = by_fid.get(raw_follows) or vm.hub.kiosks.get(raw_follows)
+                follows_name = lk.name if lk else raw_follows
+        out.append({
+            "id": fid,
+            "device_id": k.device_id,
+            "name": k.name,
+            "version": k.version,
+            "connected": k.connected,
+            "leader": is_leader,
+            "follows": follows_name,
+            "supported": True,
+            "gc": True,
+        })
+    return web.json_response({"ok": True, "data": out})
+
+
+async def fleet_kiosk_follower_status(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    kiosk = _require_approved_kiosk(request)
+    body = await _json(request)
+    fid = str(body.get("fleet_id") or kiosk.fleet_id or kiosk.device_id)
+    report = body.get("report") if isinstance(body.get("report"), dict) else None
+    follows_id = str(body.get("follows_id") or "")
+    new_token = body.get("new_token") if isinstance(body.get("new_token"), str) else None
+    out = await vm.run(vm.fleet.follower_exchange, kiosk, fid, report, follows_id, new_token)
+    leader_dev = out.get("leader_device_id")
+    if out.get("notify_leader") and isinstance(leader_dev, str) and leader_dev:
+        await vm.hub.send(leader_dev, {"type": "fleet_follower_reported", "follower_id": fid})
+        vm.hub.publish({"type": "fleet"})
+    return web.json_response({"ok": True, "data": out})
+
+
+async def fleet_kiosk_invite_respond(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    kiosk = _require_approved_kiosk(request)
+    body = await _json(request)
+    fid = str(body.get("fleet_id") or kiosk.fleet_id or kiosk.device_id)
+    nonce = str(body.get("invite") or "")
+    accepted = body.get("status") == "accepted"
+    token = body.get("token") if isinstance(body.get("token"), str) else None
+    try:
+        out = await vm.run(vm.fleet.respond_invite, kiosk, fid, nonce, accepted, token)
+    except FleetError as err:
+        raise web.HTTPConflict(text=str(err)) from err
+    leader_dev = out.get("leader_device_id")
+    if isinstance(leader_dev, str) and leader_dev:
+        await vm.hub.send(leader_dev, {"type": "fleet_invite_answered", "follower_id": fid})
+    vm.hub.publish({"type": "fleet"})
+    return web.json_response({"ok": True, "data": out})
+
+
+async def fleet_kiosk_leave(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    kiosk = _require_approved_kiosk(request)
+    body = await _json(request)
+    fid = str(body.get("fleet_id") or kiosk.fleet_id or kiosk.device_id)
+    follows_id = str(body.get("follows_id") or (kiosk.features or {}).get("fleet_follows") or "")
+    leader_dev = await vm.run(vm.fleet.follower_leave, kiosk, fid, follows_id)
+    if leader_dev:
+        await vm.hub.send(leader_dev, {"type": "fleet_follower_reported", "follower_id": fid})
+    vm.hub.publish({"type": "fleet"})
+    return web.json_response({"ok": True})
+
+
+async def fleet_kiosk_dashboards_ping(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    kiosk = _require_approved_kiosk(request)
+    fid = request.query.get("fleet_id") or kiosk.fleet_id or kiosk.device_id
+    if not vm.fleet.can_edit_dashboards(kiosk, fid):
+        raise web.HTTPForbidden(text="fleet_refused: Not a member sharing native dashboards")
+    return web.json_response({"ok": True})
+
+
+async def fleet_kiosk_dashboards_save(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    kiosk = _require_approved_kiosk(request)
+    body = await _json(request)
+    fid = str(body.get("fleet_id") or kiosk.fleet_id or kiosk.device_id)
+    base = body.get("base") if isinstance(body.get("base"), str) else None
+    rev = body.get("rev") if isinstance(body.get("rev"), str) else None
+    try:
+        saved = await vm.run(vm.fleet.member_save_dashboard, kiosk, fid, body.get("doc"), base, rev)
+    except FleetDashboardError as err:
+        return web.json_response({"ok": False, "error": str(err)}, status=409 if err.code == "changed" else 400)
+    await _nudge_fleet_members(vm, "dashboards", vault_id=saved.get("vault_id"), exclude_device_id=kiosk.device_id)
+    vm.hub.publish({"type": "fleet"})
+    return web.json_response({"ok": True, "data": saved})
+
+
+async def fleet_kiosk_dashboards_delete(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    kiosk = _require_approved_kiosk(request)
+    body = await _json(request)
+    fid = str(body.get("fleet_id") or kiosk.fleet_id or kiosk.device_id)
+    doc_id = str(body.get("id") or "")
+    base = body.get("base") if isinstance(body.get("base"), str) else None
+    try:
+        deleted = await vm.run(vm.fleet.member_delete_dashboard, kiosk, fid, doc_id, base)
+    except FleetDashboardError as err:
+        return web.json_response({"ok": False, "error": str(err)}, status=409 if err.code == "changed" else 400)
+    await _nudge_fleet_members(vm, "dashboards", vault_id=deleted.get("vault_id"), exclude_device_id=kiosk.device_id)
+    vm.hub.publish({"type": "fleet"})
+    return web.json_response({"ok": True, "data": deleted})
+
+
+async def fleet_kiosk_blob_put(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    _require_approved_kiosk(request)
+    sha = request.match_info["sha256"]
+    data = await request.read()
+    try:
+        await vm.run(vm.fleet.put_blob, sha, data)
+    except ValueError as err:
+        raise web.HTTPBadRequest(text=str(err)) from err
+    return web.json_response({"ok": True, "sha256": sha})
+
+
+async def fleet_kiosk_blob_get(request: web.Request) -> web.StreamResponse:
+    vm = request.app[VM]
+    _require_approved_kiosk(request)
+    path = vm.fleet.blob_path(request.match_info["sha256"])
+    if path is None:
+        raise web.HTTPNotFound(text="no such blob")
+    return web.FileResponse(path, headers={"Content-Type": "application/octet-stream", "Cache-Control": "private, immutable"})
+
+
+async def fleet_kiosk_backup_upload(request: web.Request) -> web.Response:
+    vm = request.app[VM]
+    kiosk = _require_approved_kiosk(request)
+    body = await _json(request)
+    cfg = body.get("config")
+    if not isinstance(cfg, dict):
+        raise web.HTTPBadRequest(text="config must be a JSON object")
+    kind = "manual" if body.get("kind") == "manual" else "automatic"
+    version = str(body.get("version") or kiosk.version or "")
+    try:
+        record = await vm.run(vm.fleet.save_kiosk_backup, kiosk, cfg, kind, version)
+    except ValueError as err:
+        raise web.HTTPBadRequest(text=str(err)) from err
+    _LOG.info("saved %s backup for %s (%d bytes)", kind, kiosk.name, record["bytes"])
+    vm.hub.publish({"type": "kiosk_backup", "device_id": kiosk.device_id, "backup": record})
+    return web.json_response({"ok": True, "backup": record})
+
+
 # ── logs ──────────────────────────────────────────────────────────────────
 
 def _kiosk_name(vm: GroundControl, device_id: str | None) -> str:
@@ -1923,6 +2407,30 @@ def build_app(vm: GroundControl, token_check: TokenCheck | None = None, mdns: bo
     r.add_post("/api/kiosks/{device_id}/enroll_stop", kiosk_enroll_stop)
     r.add_post("/api/kiosks/{device_id}/access", kiosk_access)
     r.add_delete("/api/kiosks/{device_id}", kiosk_delete)
+    r.add_get("/api/kiosks/{device_id}/backups", kiosk_backups_list)
+    r.add_post("/api/kiosks/{device_id}/backups", kiosk_backup_now)
+    r.add_get("/api/kiosks/{device_id}/backups/{name}", kiosk_backup_download)
+    r.add_delete("/api/kiosks/{device_id}/backups/{name}", kiosk_backup_delete)
+    r.add_get("/api/fleet", fleet_get)
+    r.add_patch("/api/fleet/settings", fleet_settings_update)
+    r.add_post("/api/fleet/promote", fleet_promote)
+    r.add_patch("/api/fleet/{vault_id}", fleet_rename)
+    r.add_delete("/api/fleet", fleet_clear)
+    r.add_delete("/api/fleet/{vault_id}", fleet_clear)
+    r.add_post("/api/fleet/kiosk/leader/sync", fleet_kiosk_leader_sync)
+    r.add_post("/api/fleet/kiosk/leader/disband", fleet_kiosk_leader_disband)
+    r.add_get("/api/fleet/kiosk/leader/promote", fleet_kiosk_promotion_bundle)
+    r.add_post("/api/fleet/kiosk/leader/action", fleet_kiosk_leader_action)
+    r.add_get("/api/fleet/kiosk/candidates", fleet_kiosk_candidates)
+    r.add_post("/api/fleet/kiosk/follower/status", fleet_kiosk_follower_status)
+    r.add_post("/api/fleet/kiosk/invite/respond", fleet_kiosk_invite_respond)
+    r.add_post("/api/fleet/kiosk/leave", fleet_kiosk_leave)
+    r.add_get("/api/fleet/kiosk/dashboards", fleet_kiosk_dashboards_ping)
+    r.add_post("/api/fleet/kiosk/dashboards", fleet_kiosk_dashboards_save)
+    r.add_post("/api/fleet/kiosk/dashboards/delete", fleet_kiosk_dashboards_delete)
+    r.add_put("/api/fleet/kiosk/blobs/{sha256}", fleet_kiosk_blob_put)
+    r.add_get("/api/fleet/kiosk/blobs/{sha256}", fleet_kiosk_blob_get)
+    r.add_post("/api/fleet/kiosk/backup", fleet_kiosk_backup_upload)
     r.add_get("/api/settings", settings_get)
     r.add_patch("/api/settings", settings_update)
     r.add_get("/api/backups", backups_get)
@@ -1947,6 +2455,7 @@ def build_app(vm: GroundControl, token_check: TokenCheck | None = None, mdns: bo
         if UPDATES in app:
             app[UPDATES].start()
         vm.backups.start()
+        vm.fleet.start(vm.hub)
         if vm.cfg.supervisor_token:
             await _find_app_path(vm, vm.cfg.supervisor_token)
         if vm.cfg.ha_token and not app[OPEN]:
@@ -1971,6 +2480,7 @@ def build_app(vm: GroundControl, token_check: TokenCheck | None = None, mdns: bo
         await app[LOGIN].close()
         if UPDATES in app:
             await app[UPDATES].close()
+        await vm.fleet.close()
         await vm.backups.close()
         vm.close()
 

@@ -22,6 +22,7 @@ import numpy as np
 from .backups import Backups
 from .config import Config
 from .engine import Embedder, malloc_trim
+from .fleet import FleetStore
 from .models import (ALIGNER_FILE, ALIGNER_SHA256, ISOLATOR_CPU_FILE, ISOLATOR_CPU_SHA256, ISOLATOR_FILE,
                      ISOLATOR_MODEL, ISOLATOR_SHA256, SPEAKER_MODELS, VAD_FILE, VAD_SHA256, VISION_FEATURES,
                      VISION_MODELS, VULKAN_ACCURATE_MS, SpeakerModel, apple_silicon, default_vision_keys,
@@ -73,6 +74,7 @@ class GroundControl:
         saved = self._saved()
         self.backups = Backups(cfg.data_dir, saved.get("backup"), lambda schedule: self._save(backup=schedule))
         self.backups.recover()
+        self.fleet = FleetStore(cfg.data_dir, saved.get("fleet"), lambda fleet_cfg: self._save(fleet=fleet_cfg))
         # With the settings changed in the app: opening the store deletes the sessions past ``keep_days``.
         self.sessions = SessionStore(cfg.data_dir, keep_days=int(saved.get("keep_days", cfg.keep_days)),
                                      keep_audio=bool(saved.get("keep_audio", cfg.keep_audio)),

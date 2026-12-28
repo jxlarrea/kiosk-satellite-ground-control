@@ -30,7 +30,7 @@ from aiohttp import WSCloseCode, web
 _LOG = logging.getLogger(__name__)
 
 ACCESS = ("pending", "approved", "declined")
-KEPT = ("name", "model", "version", "enroll", "features", "access", "last_seen")
+KEPT = ("name", "model", "version", "fleet_id", "enroll", "features", "access", "last_seen")
 """What ``kiosks.json`` keeps of each kiosk."""
 
 
@@ -41,6 +41,8 @@ class Kiosk:
     model: str = ""
     """The kind of device, as Kiosk Satellite reports it (Echo Show 8 (2nd gen), Galaxy Tab S8)."""
     version: str = ""
+    fleet_id: str = ""
+    """The kiosk's Fleet Management id in Kiosk Satellite."""
     enroll: bool = False
     """Allow enrollment here is on: the web UI can record a voice through this kiosk."""
     access: str = "pending"
@@ -79,6 +81,7 @@ class Hub:
                     continue
                 k = Kiosk(device_id=device_id, name=str(v.get("name") or device_id))
                 k.model, k.version = str(v.get("model") or ""), str(v.get("version") or "")
+                k.fleet_id = str(v.get("fleet_id") or "")
                 k.enroll = v.get("enroll") is True
                 k.features = v.get("features") if isinstance(v.get("features"), dict) else {}
                 k.access = v.get("access") if v.get("access") in ACCESS else "pending"
@@ -118,6 +121,7 @@ class Hub:
         k.access = old.access
         k.model = k.model or old.model
         k.version = k.version or old.version
+        k.fleet_id = k.fleet_id or old.fleet_id
         if existing is None:
             k.enroll = old.enroll
         k.features = k.features or old.features
@@ -128,11 +132,14 @@ class Hub:
         return picked
 
     def register(self, device_id: str, name: str, version: str, ws: web.WebSocketResponse,
-                 model: str = "", enroll: bool = False, features: dict[str, Any] | None = None) -> Kiosk:
+                 model: str = "", enroll: bool = False, features: dict[str, Any] | None = None,
+                 fleet_id: str = "") -> Kiosk:
         now = time.time()
         k = self.kiosks.get(device_id) or Kiosk(device_id=device_id, name=name)
         k.name, k.version, k.connected, k.connected_at, k.last_seen, k._ws = name, version, True, now, now, ws
         k.model = model or k.model
+        if fleet_id:
+            k.fleet_id = fleet_id
         k.enroll = enroll
         if features is not None:
             k.features = features
@@ -149,16 +156,20 @@ class Hub:
             self.publish({"type": "kiosk", **k.public()})
 
     def update(self, device_id: str, enroll: bool, features: dict[str, Any] | None = None,
-               name: str | None = None) -> bool:
+               name: str | None = None, fleet_id: str | None = None) -> bool:
         k = self.kiosks.get(device_id)
         if k is None:
             return False
         clean_name = name.strip() if isinstance(name, str) and name.strip() else None
+        clean_fid = fleet_id.strip()[:120] if isinstance(fleet_id, str) and fleet_id.strip() else None
         renamed = clean_name is not None and k.name != clean_name
-        if not renamed and k.enroll == enroll and (features is None or k.features == features):
+        fid_changed = clean_fid is not None and k.fleet_id != clean_fid
+        if not renamed and not fid_changed and k.enroll == enroll and (features is None or k.features == features):
             return False
         if clean_name is not None:
             k.name = clean_name
+        if clean_fid is not None:
+            k.fleet_id = clean_fid
         k.enroll = enroll
         if features is not None:
             k.features = features

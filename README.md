@@ -27,7 +27,7 @@
 
 Ground Control is a companion service for [Kiosk Satellite](https://github.com/jxlarrea/kiosk-satellite). It runs on a computer or server in your home and handles the voice and vision processing that kiosks don't have the computing power for. Install it as a Home Assistant app or run it in Docker on CPU (ARM and x86_x64) or GPU (CUDA, Vulkan and OpenVINO).
 
-Kiosk Satellite Ground Control currently has two components. **Voice Match** handles speaker voice recognition, trimming, wake word alignment and isolation. **Vision Match** handles face detection, hand gestures and face recognition.
+Kiosk Satellite Ground Control currently has three components. **Voice Match** handles speaker voice recognition, trimming, wake word alignment and isolation. **Vision Match** handles face detection, hand gestures and face recognition. **Fleet Management** handles settings sync and automatic kiosk backups.
 
 <p align="center">
   <a href="assets/screenshots/people.png"><img src="assets/screenshots/people.png" alt="Ground Control People" width="650" /></a>
@@ -99,6 +99,18 @@ The faces looking at the kiosk are found on Ground Control, so a face can dismis
 ### Hand Gestures
 
 For Show fingers gestures, the fingers held up on a raised hand are counted on Ground Control. On the same frames the finger count was right in 91 to 96% of frames, compared to 28% with the models on the kiosk. **Hand sensitivity** under **Settings > Vision Match** sets the smallest hand that counts, so a hand cut off at the edge of the frame doesn't trigger a gesture.
+
+## Fleet Management
+
+Fleet Management adds always-on fleet coordination and scheduled configuration backups to Ground Control. Turn it on for each kiosk in Kiosk Satellite under **Settings > Ground Control > Fleet Management**.
+
+### Settings Sync
+
+One kiosk leads each fleet under **Settings > Fleet Management** in Kiosk Satellite, while Ground Control holds that fleet's saved settings snapshot, profiles, plugins, custom wake word models and Native Dashboards. You can run multiple independent fleets on the same Ground Control server, such as one fleet for wall tablets and a second fleet for headless speakers. Followers stay in sync and can edit Native Dashboards even while their leader kiosk is offline or unavailable. If a leader kiosk is replaced or no longer available, promote another connected kiosk with **Make fleet leader** in Ground Control under **Settings > Fleet Management** or on the **Kiosks** page without re-inviting followers.
+
+### Automatic Backups
+
+Ground Control asks every opted-in kiosk for a full Kiosk Satellite configuration export (including credentials and Native Dashboards) on the schedule configured under **Settings > Fleet Management**. Automatic Backups works for fleet leaders, followers and standalone kiosks alike. Download individual kiosk backups or trigger one immediately from the **Kiosks** page. Kiosk backups are also included inside Ground Control's own ZIP backups.
 
 ## Performance Benchmarks
 

@@ -41,7 +41,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 _LOG = logging.getLogger(__name__)
 
 FILES = ("people.json", "kiosks.json", "settings.json")
-FOLDERS = ("voices", "profiles", "faces", "faceprints")
+FOLDERS = ("voices", "profiles", "faces", "faceprints", "fleet", "kiosk_backups")
 DATABASE = "sessions.db"
 KEEP_WEEKLY = 4
 """Weekly backups kept. The ones made by hand stay until someone deletes them."""

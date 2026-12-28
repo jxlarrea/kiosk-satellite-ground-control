@@ -100,6 +100,41 @@ function visionRows(kiosk, status) {
   ];
 }
 
+/** The Fleet Management settings the kiosk has on, as it last said. */
+function fleetRows(kiosk, fleetState, onPromote) {
+  const f = kiosk.features || {};
+  if (!("fleet_management" in f)) {
+    return [h("div", { class: "empty" }, "Not known yet. The features show here once the kiosk connects with a Kiosk Satellite version that has Fleet Management under Ground Control.")];
+  }
+  const on = f.fleet_management === true;
+  const fleets = fleetState?.fleets || [];
+  const ledFleet = fleets.find((fl) => fl.leader?.device_id === kiosk.device_id) || null;
+  const followedFleet = ledFleet
+    ? null
+    : (fleets.find((fl) => fl.followers?.some((m) => m.device_id === kiosk.device_id || (kiosk.fleet_id && m.id === kiosk.fleet_id))
+        || (f.fleet_follows && fl.fleet_id === f.fleet_follows)) || null);
+  const promotableTarget = followedFleet || (!ledFleet && !f.fleet_follows && fleets.length === 1 ? fleets[0] : null);
+  const canPromote = on && f.settings_sync && kiosk.access === "approved" && kiosk.connected && !f.fleet_leader && promotableTarget != null;
+  const syncChip = !on || !f.settings_sync ? onOff(false)
+    : (ledFleet || f.fleet_leader) ? chip(ledFleet ? `Leads ${ledFleet.name}` : "Fleet leader", "c-ok")
+    : followedFleet ? chip(`In ${followedFleet.name}`, "c-ok")
+    : f.fleet_follows ? chip("Follower", "c-ok")
+    : chip("On", "c-ok");
+  const syncDesc = ledFleet
+    ? `Leads ${ledFleet.name} on Ground Control (${ledFleet.followers.length} follower${ledFleet.followers.length === 1 ? "" : "s"}).`
+    : followedFleet
+    ? `Follows ${followedFleet.leader.name} in ${followedFleet.name}.`
+    : (!ledFleet && !followedFleet && !f.fleet_follows && on && f.settings_sync && fleets.length > 1)
+    ? "Syncs fleet settings, profiles, plugins and Native Dashboards through Ground Control. To make this standalone kiosk replace an existing fleet's leader, choose that fleet under Settings > Fleet Management."
+    : "Syncs fleet settings, profiles, plugins and Native Dashboards through Ground Control.";
+  return [
+    row("Fleet Management", on ? "Settings Sync and Automatic Backups can run with Ground Control." : "Enable Fleet Management is off on the kiosk.", onOff(on)),
+    row("Settings Sync", syncDesc,
+      canPromote ? h("span", { class: "cell" }, syncChip, h("button", { class: "btn out sm", onclick: () => onPromote(promotableTarget) }, "Make fleet leader")) : syncChip),
+    row("Automatic Backups", "Allows Ground Control to back up this kiosk's full configuration.", onOff(on && f.automatic_backups)),
+  ];
+}
+
 export async function render({ id }) {
   const [{ kiosks }, { people }, status] = await Promise.all([api("api/kiosks"), api("api/people"), api("api/status")]);
   const kiosk = kiosks.find((k) => k.device_id === id) || kiosks[0];
@@ -149,9 +184,12 @@ export async function render({ id }) {
 async function detail(kiosk, people, status, onKiosk, hasKiosk) {
   const device = kiosk.device_id;
   const q = `device_id=${encodeURIComponent(device)}`;
-  const [{ sessions }, voice, looks] = await Promise.all([
+  const [{ sessions }, voice, looks, fleetInit, backupsInit] = await Promise.all([
     api(`api/sessions?limit=5&${q}`), api(`api/sessions?limit=1&kind=voice&${q}`), api(`api/vision/looks?days=7&${q}`),
+    api("api/fleet"), api(`api/kiosks/${encodeURIComponent(device)}/backups`),
   ]);
+  let fleet = fleetInit;
+  let kioskBackups = backupsInit.backups || [];
   const byId = Object.fromEntries(people.map((p) => [p.id, p]));
   const last = voice.sessions[0];
   const days = looks[device] || [];
@@ -260,6 +298,19 @@ async function detail(kiosk, people, status, onKiosk, hasKiosk) {
       else again();
       return;
     }
+    if (e.type === "fleet") {
+      api("api/fleet").then((f) => { fleet = f; drawFeatures(); }).catch(() => {});
+      return;
+    }
+    if (e.type === "kiosk_backup" && e.device_id === device) {
+      api(`api/kiosks/${encodeURIComponent(device)}/backups`).then((r) => {
+        kioskBackups = r.backups || [];
+        backupNowBtn.disabled = false;
+        backupNowBtn.textContent = "Back up now";
+        drawBackups();
+      }).catch(() => {});
+      return;
+    }
     if (e.device_id !== device) return;
     switch (e.type) {
       case "session_start":
@@ -328,6 +379,94 @@ async function detail(kiosk, people, status, onKiosk, hasKiosk) {
 
   const features = h("div", { class: "card" });
   const visionFeatures = h("div", { class: "card" });
+  const fleetFeatures = h("div", { class: "card" });
+  const backupsCard = h("div", { class: "card" });
+  const sizeText = (bytes) => (bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`);
+
+  const promoteThisKiosk = async (targetFleet) => {
+    if (!targetFleet) return;
+    const fleetLabel = targetFleet.name || `${targetFleet.leader?.name || "current"} fleet`;
+    const leaderName = targetFleet.leader?.name || "the current leader";
+    const yes = await ask({
+      title: `Make ${kiosk.name} the leader of ${fleetLabel}?`,
+      text: `${kiosk.name} receives the saved fleet settings, profiles, plugins and Native Dashboards for ${fleetLabel} and turns on Lead this fleet. If ${leaderName} reconnects later, it automatically steps down.`,
+      ok: "Make fleet leader",
+    });
+    if (!yes) return;
+    try {
+      fleet = await api("api/fleet/promote", {
+        method: "POST",
+        json: { device_id: device, vault_id: targetFleet.vault_id },
+      });
+      toast(`${kiosk.name} is now the fleet leader`);
+      drawFeatures();
+    } catch (err) {
+      toast(`Couldn't promote ${kiosk.name}: ${err.message}`);
+    }
+  };
+
+  const backupNowBtn = h("button", { class: "btn out sm" }, "Back up now");
+  backupNowBtn.addEventListener("click", async () => {
+    backupNowBtn.disabled = true;
+    backupNowBtn.textContent = "Asking kiosk";
+    try {
+      await api(`api/kiosks/${encodeURIComponent(device)}/backups`, { method: "POST", json: {} });
+      toast(`Asked ${kiosk.name} for a backup`);
+    } catch (err) {
+      backupNowBtn.disabled = false;
+      backupNowBtn.textContent = "Back up now";
+      toast(`Couldn't back up ${kiosk.name}: ${err.message}`);
+    }
+  });
+
+  const drawBackups = () => {
+    const kf = kiosk.features || {};
+    const canAsk = kiosk.access === "approved" && kiosk.connected && kf.fleet_management && kf.automatic_backups;
+    backupNowBtn.disabled = !canAsk;
+    if (!kioskBackups.length) {
+      backupsCard.replaceChildren(h("div", { class: "empty" }, "No configuration backups saved for this kiosk yet."));
+      return;
+    }
+    backupsCard.replaceChildren(...kioskBackups.map((b) => {
+      const path = `api/kiosks/${encodeURIComponent(device)}/backups/${encodeURIComponent(b.name)}`;
+      const when = new Date(b.created * 1000).toLocaleString([], {
+        year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+      });
+      const dl = h("button", { class: "ib", "aria-label": `Download the backup from ${when}`, title: "Download" }, icon("download"));
+      dl.addEventListener("click", async () => {
+        dl.disabled = true;
+        try {
+          const slug = (kiosk.name || device).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "kiosk";
+          const stamp = b.name.split("-").pop();
+          const url = URL.createObjectURL(await (await api(path)).blob());
+          const a = h("a", { href: url, download: `kiosk-satellite-${slug}-${stamp}` });
+          document.body.append(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 10000);
+        } catch (err) { toast(`Couldn't download the backup: ${err.message}`); }
+        dl.disabled = false;
+      });
+      const del = h("button", { class: "ib", "aria-label": `Delete the backup from ${when}`, title: "Delete" }, icon("trash", 20));
+      del.addEventListener("click", async () => {
+        if (!await ask({ title: "Delete this kiosk backup?", text: `The backup of ${kiosk.name} from ${when} is deleted from Ground Control.`, ok: "Delete", danger: true })) return;
+        try {
+          await api(path, { method: "DELETE" });
+          kioskBackups = kioskBackups.filter((x) => x.name !== b.name);
+          drawBackups();
+        } catch (err) { toast(err.message); }
+      });
+      const meta = [
+        b.kind === "manual" ? "Made by hand" : "Automatic",
+        b.ks_version ? `Kiosk Satellite ${b.ks_version}` : null,
+        sizeText(b.bytes),
+      ].filter(Boolean).join(", ");
+      return h("div", { class: "row nowrap" },
+        h("div", { class: "grow" }, h("div", { class: "rt" }, when), h("div", { class: "rd" }, meta)),
+        h("span", { class: "cell" }, dl, del));
+    }));
+  };
+
   const drawFeatures = () => {
     features.replaceChildren(...featureRows(kiosk, last, people, status),
       h("div", { class: "hint", style: { paddingTop: "14px" } }, icon("info", 18),
@@ -335,6 +474,10 @@ async function detail(kiosk, people, status, onKiosk, hasKiosk) {
     visionFeatures.replaceChildren(...visionRows(kiosk, status),
       h("div", { class: "hint", style: { paddingTop: "14px" } }, icon("info", 18),
         "Set in Kiosk Satellite on each kiosk under Ground Control > Vision Match. Dismiss on face and Postpone on face are under Screensaver > Face Detection and finger gestures are under Gestures."));
+    fleetFeatures.replaceChildren(...fleetRows(kiosk, fleet, promoteThisKiosk),
+      h("div", { class: "hint", style: { paddingTop: "14px" } }, icon("info", 18),
+        "Set in Kiosk Satellite on each kiosk under Ground Control > Fleet Management. Backup schedule and retention are under Settings > Fleet Management."));
+    drawBackups();
   };
   drawFeatures();
 
@@ -373,6 +516,10 @@ async function detail(kiosk, people, status, onKiosk, hasKiosk) {
     features,
     section("Vision Match"),
     visionFeatures,
+    section("Fleet Management"),
+    fleetFeatures,
+    section("Configuration backups", "Full Kiosk Satellite exports saved on Ground Control. Import one in Kiosk Satellite to restore this kiosk.", backupNowBtn),
+    backupsCard,
     section("Who is talking"),
     h("div", { class: "card" }, nowBox, h("div", { class: "tl", style: { paddingTop: "4px" } }, chartBox),
       h("p", { class: "hint", style: { margin: 0 } }, "Each check of the current command. A colored dot passed and a red one means someone else.")),

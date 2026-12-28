@@ -1,9 +1,9 @@
 // Settings: one page per area, picked from a list on the left like People and
 // Kiosks. Inside a page every group is the same: a section title with a line
 // under it, then a card of rows.
-import { api, loggedIn, logOut } from "../api.js";
+import { api, loggedIn, logOut, socket } from "../api.js";
 import { shell } from "../app.js";
-import { ask, chip, clock, h, icon, pageHead, section, toast, toggle } from "../ui.js";
+import { ago, ask, chip, clock, h, icon, pageHead, section, toast, toggle } from "../ui.js";
 
 const TEMPLATE = [
   "{%- if llm_context.device_id %}",
@@ -19,6 +19,7 @@ const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
 const AREAS = [
   ["voice-match", "Voice Match", "mark", "Recognition, Trimming, Wake Word Aligner and Isolation"],
   ["vision-match", "Vision Match", "eye", "Face Detection, Hand Gestures and Face Recognition"],
+  ["fleet-management", "Fleet Management", "fleet", "Settings Sync and Automatic Backups"],
   ["general", "General", "tune", "Engine, sessions, agents and kiosks"],
   ["backup", "Backup", "backup", "Weekly backups and downloads"],
 ];
@@ -93,7 +94,9 @@ export async function render({ area } = {}) {
   const s = await api("api/settings");
   const runsOn = (what) => runsOnText(s, what);
   const b = current === "backup" ? await api("api/backups") : null;
+  const fl = current === "fleet-management" ? await api("api/fleet") : null;
   let poll = null;
+  let fleetEvents = null;
 
   const save = async (body) => {
     try { await api("api/settings", { method: "PATCH", json: body }); toast("Saved"); }
@@ -434,7 +437,232 @@ export async function render({ area } = {}) {
     ];
   };
 
-  const content = { "voice-match": voiceMatch, "vision-match": visionMatch, general, backup }[current]();
+  // ── Fleet Management ─────────────────────────────────────────────────────
+
+  const INTERVAL_LABELS = {
+    12: "Every 12 hours",
+    24: "Every day",
+    72: "Every 3 days",
+    168: "Every week",
+  };
+
+  const fleetManagement = () => {
+    let fstate = fl;
+    const syncContainer = h("div");
+    const openDrawers = new Set();
+
+    const saveFleet = async (body) => {
+      try {
+        fstate = await api("api/fleet/settings", { method: "PATCH", json: body });
+        toast("Saved");
+      } catch (err) { toast(err.message); }
+    };
+
+    const renameFleet = async (item) => {
+      const next = await ask({
+        title: "Name this fleet",
+        text: "Give this fleet a label in Ground Control, such as Wall tablets or Headless speakers.",
+        field: { label: "Fleet name", value: item.name, placeholder: `${item.leader.name} fleet` },
+        ok: "Save",
+      });
+      if (next === null) return;
+      try {
+        fstate = await api(`api/fleet/${encodeURIComponent(item.vault_id)}`, {
+          method: "PATCH",
+          json: { name: next },
+        });
+        toast("Saved");
+        drawFleet();
+      } catch (err) { toast(err.message); }
+    };
+
+    const promoteKiosk = async (item, k) => {
+      const yes = await ask({
+        title: `Make ${k.name} the leader of ${item.name}?`,
+        text: `${k.name} receives the saved fleet settings, profiles, plugins and Native Dashboards for ${item.name} and turns on Lead this fleet. If ${item.leader.name} reconnects later, it automatically steps down.`,
+        ok: "Make fleet leader",
+      });
+      if (!yes) return;
+      try {
+        fstate = await api("api/fleet/promote", {
+          method: "POST",
+          json: { device_id: k.device_id, vault_id: item.vault_id },
+        });
+        toast(`${k.name} now leads ${item.name}`);
+        drawFleet();
+      } catch (err) { toast(err.message); }
+    };
+
+    const clearVault = async (item) => {
+      const yes = await ask({
+        title: `Remove ${item.name} from Ground Control?`,
+        text: "Deletes this fleet's saved settings snapshot, profiles and Native Dashboards on Ground Control. Other fleets and each kiosk's local settings are not affected.",
+        ok: "Clear fleet",
+        danger: true,
+      });
+      if (!yes) return;
+      try {
+        await api(`api/fleet/${encodeURIComponent(item.vault_id)}`, { method: "DELETE" });
+        fstate = await api("api/fleet");
+        toast("Cleared fleet");
+        drawFleet();
+      } catch (err) { toast(err.message); }
+    };
+
+    const followerSummary = (followers) => {
+      if (!followers.length) return "None yet";
+      const inSync = followers.filter((f) => f.phase === "In sync").length;
+      const offline = followers.filter((f) => f.phase === "Offline").length;
+      const parts = [];
+      if (inSync) parts.push(`${inSync} in sync`);
+      const other = followers.length - inSync - offline;
+      if (other > 0) parts.push(`${other} pending`);
+      if (offline) parts.push(`${offline} offline`);
+      return parts.join(", ");
+    };
+
+    const renderFleetCard = (item, idx, total) => {
+      const leader = item.leader;
+      const leaderState = leader.pending_promotion
+        ? chip("Promoting", "c-warn")
+        : leader.connected ? chip("Connected", "c-ok") : chip("Offline (vault active)", "c-warn");
+      const leaderMeta = [
+        `Leader: ${leader.name}`,
+        leader.version ? `Kiosk Satellite ${leader.version}` : null,
+        leader.updated_at ? `Updated ${ago(leader.updated_at)}` : null,
+      ].filter(Boolean).join(" · ");
+
+      const candidates = item.promotable_kiosks || [];
+      const selId = `promote-${item.vault_id}`;
+      const sel = candidates.length
+        ? h("select", { class: "fld", id: selId, "aria-label": `Replacement leader for ${item.name}` },
+            candidates.map((k) => h("option", { value: k.device_id },
+              `${k.name} (${k.in_fleet ? "follower" : "standalone"})`)))
+        : null;
+      const promoteBtn = h("button", {
+        class: "btn out sm",
+        disabled: !candidates.length,
+        onclick: () => {
+          const picked = candidates.find((k) => k.device_id === sel?.value);
+          if (picked) promoteKiosk(item, picked);
+        },
+      }, "Make fleet leader");
+
+      const frows = item.followers.length
+        ? item.followers.map((f) => {
+            const tone = f.phase === "In sync" ? "c-ok" : f.phase.startsWith("Needs ") ? "c-warn" : "c-off";
+            const desc = [
+              f.version ? `Kiosk Satellite ${f.version}` : null,
+              f.profile && f.profile !== "default" ? `Profile: ${f.profile_name}` : "Default profile",
+            ].filter(Boolean).join(" · ");
+            return h("div", { class: "frow", style: { paddingRight: "20px" } },
+              h("div", { class: "grow" }, h("div", { class: "ft" }, f.name), h("div", { class: "rd" }, desc)),
+              chip(f.phase, tone));
+          })
+        : [h("div", { class: "empty" }, "No followers in this fleet yet. Add followers on its leader kiosk under Settings > Fleet Management.")];
+
+      const defaultOpen = openDrawers.has(item.vault_id) || (total === 1 && item.followers.length <= 6);
+      const drawer = h("details", { class: "fmore", open: defaultOpen || null },
+        h("summary", {},
+          h("span", { class: "grow" }, "Followers ", h("span", { class: "fcount" }, String(item.followers.length))),
+          h("span", { class: "faside" }, followerSummary(item.followers)),
+          icon("down", 20)),
+        h("div", { class: "fmorebody" }, frows));
+      drawer.addEventListener("toggle", () => {
+        if (drawer.open) openDrawers.add(item.vault_id);
+        else openDrawers.delete(item.vault_id);
+      });
+
+      return h("div", { class: "card fcard", style: { marginTop: idx > 0 ? "16px" : "0" } },
+        h("div", { class: "row nowrap" },
+          h("span", { class: "disc vis" }, icon("fleet", 20)),
+          h("div", { class: "grow" },
+            h("div", { class: "rt", style: { display: "flex", alignItems: "center", gap: "4px" } },
+              h("span", {}, item.name),
+              h("button", {
+                class: "ib",
+                style: { width: "30px", height: "30px" },
+                title: "Rename fleet",
+                "aria-label": `Rename ${item.name}`,
+                onclick: () => renameFleet(item),
+              }, icon("edit", 16))),
+            h("div", { class: "rd" }, leaderMeta)),
+          leaderState),
+        row("Saved in vault",
+          `${item.profiles_count} profile${item.profiles_count === 1 ? "" : "s"}, ${item.dashboards_count} Native Dashboard${item.dashboards_count === 1 ? "" : "s"} and ${item.followers.length} follower${item.followers.length === 1 ? "" : "s"}.`,
+          h("button", { class: "btn out danger sm", onclick: () => clearVault(item) }, "Clear")),
+        h("div", { class: "row" },
+          h("div", { class: "grow" },
+            h("div", { class: "rt" }, "Replace leader"),
+            h("div", { class: "rd" }, candidates.length
+              ? "Move this fleet to another connected kiosk if the current leader is replaced or unavailable."
+              : "No connected followers in this fleet or standalone kiosks have Settings Sync on right now.")),
+          sel,
+          promoteBtn),
+        drawer);
+    };
+
+    const countSlot = h("span");
+    const head = section(
+      "Synced fleets",
+      "Each kiosk with Lead this fleet and Settings Sync turned on creates its own fleet card below, such as one fleet for wall tablets and another for headless speakers.",
+      countSlot,
+    );
+
+    const drawFleet = () => {
+      const fleets = fstate.fleets || [];
+      countSlot.replaceChildren(
+        fleets.length
+          ? chip(`${fleets.length} fleet${fleets.length === 1 ? "" : "s"}`, "c-ok")
+          : chip("No fleets yet", "c-off"),
+      );
+      if (!fleets.length) {
+        syncContainer.replaceChildren(
+          h("div", { class: "card" },
+            row("Settings Sync", "No leader kiosk has synced a fleet to Ground Control yet.", chip("Waiting for a leader", "c-off")),
+            hint("On each leader kiosk, turn on Lead this fleet under Settings > Fleet Management and turn on Enable Fleet Management and Enable Settings Sync under Settings > Ground Control > Fleet Management.")));
+        return;
+      }
+      syncContainer.replaceChildren(
+        ...fleets.map((item, idx) => renderFleetCard(item, idx, fleets.length)),
+        h("p", { class: "note" },
+          "Followers keep syncing and saving Native Dashboard changes through Ground Control even while their leader kiosk is offline. To add another fleet (for example for headless devices), turn on Lead this fleet and Enable Settings Sync on that second fleet's leader kiosk."));
+    };
+
+    drawFleet();
+    fleetEvents = socket("api/events", { type: "listen" });
+    fleetEvents.addEventListener("message", (m) => {
+      try {
+        const e = JSON.parse(m.data);
+        if (e.type === "fleet" || e.type === "kiosk") {
+          api("api/fleet").then((next) => { fstate = next; drawFleet(); }).catch(() => {});
+        }
+      } catch {}
+    });
+
+    const intervalSel = h("select", { class: "fld", id: "fbint" },
+      (fstate.interval_choices || [12, 24, 72, 168]).map((hrs) => h("option", {
+        value: hrs, selected: hrs === fstate.config.interval_hours,
+      }, INTERVAL_LABELS[hrs] || `Every ${hrs} hours`)));
+    intervalSel.addEventListener("change", () => saveFleet({ interval_hours: Number(intervalSel.value) }));
+
+    const keepInput = h("input", { class: "fld num", id: "fbkeep", value: String(fstate.config.keep_backups), inputmode: "numeric" });
+    keepInput.addEventListener("change", () => saveFleet({ keep_backups: Number(keepInput.value) }));
+
+    return [
+      head,
+      syncContainer,
+      section("Automatic Backups", "Asks each opted-in kiosk for a full configuration backup on a schedule, including standalone kiosks that do not use Settings Sync."),
+      h("div", { class: "card" },
+        row("Back up kiosks automatically", "Runs for every approved kiosk with Enable Fleet Management and Enable Automatic Backups turned on.",
+          toggle(fstate.config.auto_backups, "Back up kiosks automatically", (v) => saveFleet({ auto_backups: v }))),
+        row("Backup interval", "If a kiosk is offline when its backup is due, Ground Control backs it up when it reconnects.", intervalSel, "fbint"),
+        row("Automatic backups kept per kiosk", "From 1 to 30. Older automatic backups are deleted. Backups you trigger by hand on a kiosk's page stay until you delete them.", keepInput, "fbkeep"),
+        hint("Download individual kiosk backups or trigger one immediately on the Kiosks page. Kiosk backups are also included inside Ground Control's own ZIP backups.")),
+    ];
+  };
+
+  const content = { "voice-match": voiceMatch, "vision-match": visionMatch, "fleet-management": fleetManagement, general, backup }[current]();
   return {
     nodes: [
       shell("settings"),
@@ -444,6 +672,6 @@ export async function render({ area } = {}) {
           h("section", { class: "left", "aria-label": "Settings" }, areas(current)),
           h("section", { class: "right", "aria-label": AREAS.find(([key]) => key === current)[1] }, content))),
     ],
-    cleanup: () => clearInterval(poll),
+    cleanup: () => { clearInterval(poll); fleetEvents?.close(); },
   };
 }
