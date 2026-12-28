@@ -5,7 +5,21 @@ All notable changes to Kiosk Satellite Ground Control are documented here.
 ## Unreleased
 
 ### Added
-- **Fleet Management: Settings Sync and Automatic Backups.** **Settings > Fleet Management** and each kiosk's page under **Kiosks** now coordinate Kiosk Satellite fleets and configuration backups. **Settings Sync** keeps an isolated vault per fleet with opaque settings snapshots, profiles, content-addressed binary blobs (plugin packages, custom wake word models and uploaded APKs) and compare-and-swap Native Dashboards without coupling Ground Control's release cycle to Kiosk Satellite's setting schema. Multiple independent fleets can run side by side under **Synced fleets** with custom fleet labels, per-fleet follower status drawers and per-fleet **Make fleet leader** failover that transfers leadership without re-inviting followers and turns **Lead this fleet** off on the previous leader if it reconnects. **Automatic Backups** saves full `kiosk-satellite-config` exports per kiosk on a configurable 12-hour, daily, 3-day or weekly schedule with per-kiosk retention (1 to 30 automatic backups) plus **Back up now**, download and delete on each kiosk's page. Fleet vaults and kiosk configuration backups are included inside Ground Control's own ZIP backups.
+- **Fleet Management: Settings Sync and Automatic Backups.** **Settings > Fleet**, **Settings > Backups** and each kiosk's page now coordinate Kiosk Satellite fleets and configuration backups. **Settings Sync** keeps an isolated vault per fleet with opaque settings snapshots, profiles, content-addressed binary blobs (plugin packages, custom wake word models and uploaded APKs) and compare-and-swap Native Dashboards without coupling Ground Control's release cycle to Kiosk Satellite's setting schema. Multiple independent fleets can run side by side under **Synced fleets** with custom fleet labels, the status of each follower and per-fleet **Change leader** failover that transfers leadership without re-inviting followers and turns **Lead this fleet** off on the previous leader if it reconnects. **Automatic Backups** saves full `kiosk-satellite-config` exports per kiosk on a configurable 12-hour, daily, 3-day or weekly schedule with per-kiosk retention (1 to 30 automatic backups) plus **Back up now**, download and delete on each kiosk's page. Fleet vaults and kiosk configuration backups are included inside Ground Control's own ZIP backups.
+- **Search sessions by what was said.** The search on the **Sessions** page now also finds the words the assistant heard and each row shows them. This needs **Keep audio** on.
+- **Pictures of the people recognized by a camera.** Vision sessions in the lists show the picture of the person Face Recognition recognized.
+
+### Changed
+- **New web app design.** Every page of the Ground Control app has been redesigned with the look of Kiosk Satellite's settings. Long explanations are now behind a question mark next to each setting and long lists are folded or split into pages.
+  - **Overview** shows only what needs your attention, every kiosk, today's numbers and the latest sessions. Kiosks waiting for approval can be approved there.
+  - **Kiosks** and **People** show tiles. Each kiosk's page has **Live**, **Features**, **History** and **Backups** tabs.
+  - **Sessions** is a table with filters and pages. A session's page starts with the conversation. The voice scores, the spectrogram, every step and every look open when you need them.
+  - **Settings** has **Voice Match**, **Vision Match**, **Fleet**, **Backups**, **System** and **Logs** tabs. The thresholds and Hand sensitivity are under **Fine tuning**. **General** is now **System** and **Logs** moved there from the main menu.
+  - The theme can be set to light or dark.
+
+### Fixes
+- **Pages recover after Ground Control restarts.** A page opened while Ground Control was restarting stayed on an error until it was reloaded. It now loads once Ground Control is back.
+- **Kiosk changes missed while a page loads.** A kiosk that connected, disconnected or was renamed while a page was loading could show its old state until the next change.
 
 ## v2026.12.18 - 2026-12-26
 

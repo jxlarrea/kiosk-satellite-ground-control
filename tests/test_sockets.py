@@ -785,3 +785,13 @@ async def test_continuing_followup_with_resent_anchor_judges_and_drops_tv_turn(c
                 stats2 = d
     assert speaker_ev is not None and speaker_ev["by"] == "conversation"
     assert stats2["turns"] == 0 and stats2.get("left_out") == 1
+
+
+async def test_counts_since_a_time(client):
+    """The Overview counts from midnight in the browser's time zone."""
+    store = client.app[VM].sessions
+    everything = await (await client.get("/api/sessions/counts", params={"since": "0"}, headers=GOOD)).json()
+    assert everything == store.counts(0)
+    later = await (await client.get("/api/sessions/counts", params={"since": "99999999999"}, headers=GOOD)).json()
+    assert later["voice"]["total"] == 0
+    assert (await client.get("/api/sessions/counts", params={"since": "noon"}, headers=GOOD)).status == 400

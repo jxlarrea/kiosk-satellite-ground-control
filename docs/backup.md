@@ -15,7 +15,7 @@ Ground Control keeps all of its data in one folder. Back it up or copy it to ano
 | `settings.json` | The settings changed in the app, such as the speaker model, the vision models, the thresholds and Isolation. |
 | `sessions.db` | Saved sessions and each kiosk's look counts. You don't need to keep it because sessions expire after a few days anyway. |
 | `sessions/` | The audio and frames of saved sessions. Like `sessions.db`, you don't need to keep it. |
-| `backups/` | The backups made under **Settings > Backup**. |
+| `backups/` | The backups made under **Settings > Backups**. |
 | `openvino/` | OpenVINO image only. The models compiled for the Intel GPU. You don't need to keep it because it is built again when it is missing. |
 
 The folder's location depends on the installation:
@@ -29,7 +29,7 @@ The folder's location depends on the installation:
 
 ### In the Ground Control App
 
-Go to **Settings > Backup**. This works the same way for the Home Assistant app and Docker and nothing has to be stopped.
+Go to **Settings > Backups**. This works the same way for the Home Assistant app and Docker and nothing has to be stopped.
 
 - **Back up every week** makes a backup every week on the day and time you choose. It is off by default. The last 4 weekly backups are kept and older ones are deleted. If Ground Control is off at that time, the backup is made when it starts again.
 - **Back up now** makes one right away. Backups made this way are kept until you delete them.
@@ -38,7 +38,7 @@ Each backup is a zip that you can download from the list. It holds everything in
 
 The backups are saved in the `backups/` folder of the data folder, so they are lost if that disk fails. Download one now and then to keep a copy somewhere else. Anyone with the file has everyone's voice and face recordings, so keep it somewhere private.
 
-The sessions database is checked during every backup. If it is damaged, no backup is made and the earlier ones are kept. The Backup page shows why a backup failed. Restart Ground Control to restore the database from the newest backup.
+The sessions database is checked during every backup. If it is damaged, no backup is made and the earlier ones are kept. The Overview shows why a backup failed. Restart Ground Control to restore the database from the newest backup.
 
 ### Home Assistant App
 

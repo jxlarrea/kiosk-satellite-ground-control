@@ -41,7 +41,7 @@ Voice Match is Ground Control's first set of features. It identifies who is spea
 
 Recognition identifies the speaker from the voiceprints of the people enrolled. On the People page, enroll each person once on every device model they talk to. After that, the speaker is known about a second into each command.
 
-Each kiosk gets a Speaker sensor in Home Assistant. You can also set a kiosk to answer only the users allowed on that kiosk under **Users & Roles** in Kiosk Satellite. To pass the speaker to an LLM conversation agent, paste the template from **Settings > General > Conversation agents** into the agent's instructions. "My calendar" or "my list" then means the speaker's.
+Each kiosk gets a Speaker sensor in Home Assistant. You can also set a kiosk to answer only the users allowed on that kiosk under **Users & Roles** in Kiosk Satellite. To pass the speaker to an LLM conversation agent, paste the template from **Settings > System > Tell your assistant who is speaking** into the agent's instructions. "My calendar" or "my list" then means the speaker's.
 
 <p align="center">
   <a href="assets/screenshots/timeline.png"><img src="assets/screenshots/timeline.png" alt="Ground Control Session Timeline" width="650" /></a>  
@@ -65,7 +65,7 @@ With the Wake Word Aligner, the command starts where the wake word ends. It work
 
 ### Isolation
 
-Trimming leaves other voices out between the user's words. Isolation uses the user's voiceprint to also remove other voices where they overlap the user's. Turn it on under **Settings > Voice Match > Isolation**. It needs the Accurate speaker model. To turn it off for one kiosk, use **Enable Isolation** in Kiosk Satellite.
+Trimming leaves other voices out between the user's words. Isolation uses the user's voiceprint to also remove other voices where they overlap the user's. Turn it on under **Settings > Voice Match**. It needs the Accurate speaker model. To turn it off for one kiosk, use **Enable Isolation** in Kiosk Satellite.
 
 Isolation processes a whole turn after the user stops talking. For a five-second command, it took 50 to 101 ms on the NVIDIA GPUs we tested. See [Performance Benchmarks](#performance-benchmarks).
 
@@ -106,11 +106,11 @@ Fleet Management adds always-on fleet coordination and scheduled configuration b
 
 ### Settings Sync
 
-One kiosk leads each fleet under **Settings > Fleet Management** in Kiosk Satellite, while Ground Control holds that fleet's saved settings snapshot, profiles, plugins, custom wake word models and Native Dashboards. You can run multiple independent fleets on the same Ground Control server, such as one fleet for wall tablets and a second fleet for headless speakers. Followers stay in sync and can edit Native Dashboards even while their leader kiosk is offline or unavailable. If a leader kiosk is replaced or no longer available, promote another connected kiosk with **Make fleet leader** in Ground Control under **Settings > Fleet Management** or on the **Kiosks** page without re-inviting followers.
+One kiosk leads each fleet under **Settings > Fleet Management** in Kiosk Satellite, while Ground Control holds that fleet's saved settings snapshot, profiles, plugins, custom wake word models and Native Dashboards. You can run multiple independent fleets on the same Ground Control server, such as one fleet for wall tablets and a second fleet for headless speakers. Followers stay in sync and can edit Native Dashboards even while their leader kiosk is offline or unavailable. If a leader kiosk is replaced or no longer available, promote another connected kiosk with **Change leader** in Ground Control under **Settings > Fleet** without re-inviting followers.
 
 ### Automatic Backups
 
-Ground Control asks every opted-in kiosk for a full Kiosk Satellite configuration export (including credentials and Native Dashboards) on the schedule configured under **Settings > Fleet Management**. Automatic Backups works for fleet leaders, followers and standalone kiosks alike. Download individual kiosk backups or trigger one immediately from the **Kiosks** page. Kiosk backups are also included inside Ground Control's own ZIP backups.
+Ground Control asks every opted-in kiosk for a full Kiosk Satellite configuration export (including credentials and Native Dashboards) on the schedule configured under **Settings > Backups**. Automatic Backups works for fleet leaders, followers and standalone kiosks alike. Download individual kiosk backups or trigger one immediately from the **Backups** tab of each kiosk's page. Kiosk backups are also included inside Ground Control's own ZIP backups.
 
 ## Performance Benchmarks
 
@@ -365,7 +365,7 @@ Run the CPU command above in Docker Desktop or OrbStack. Docker on a Mac can't u
 ## Getting started
 
 1. **Open Ground Control.** If you installed the Home Assistant app, it's in the sidebar. If you run the container, open port 10900 and select **Log in with Home Assistant**.
-2. **Connect your kiosks.** Ground Control is discovered automatically on the same network. For a kiosk on another network, enter the address from **Settings > General > Kiosks** in Kiosk Satellite. Approve each new kiosk on the Kiosks page. Ground Control only accepts kiosks running Kiosk Satellite.
+2. **Connect your kiosks.** Ground Control is discovered automatically on the same network. For a kiosk on another network, enter the address from **Settings > System** in Kiosk Satellite. Approve each new kiosk on the Overview. Ground Control only accepts kiosks running Kiosk Satellite.
 3. **Enroll people.** Add each person on the People page, then enroll their voice on a kiosk of every kind they talk to.
 4. **Turn on Voice Match.** In Kiosk Satellite, under **Settings > Ground Control > Voice Match**, choose who each kiosk answers and turn on **Enable Trimming** and **Enable Isolation**. Turn on Isolation in Ground Control's settings too.
 5. **Turn on Vision Match.** On each kiosk with a camera, turn on **Enable Vision Match** in Kiosk Satellite under **Settings > Ground Control > Vision Match**. Face Detection, Face Recognition and Hand Gestures are on by default. Then enroll each person's face from their page on the People page.

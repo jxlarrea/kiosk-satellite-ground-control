@@ -263,13 +263,18 @@ def _origin(request: web.Request) -> str:
     return f"{proto}://{host}"
 
 
-def _page(title: str, body: str) -> web.Response:
+def _not_signed_in(why: str) -> web.Response:
+    """What the browser shows when Home Assistant sends it back without a login, in the web UI's look."""
     return web.Response(content_type="text/html", headers={"Cache-Control": "no-store"}, text=(
-        '<!doctype html><html lang="en"><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f"<title>{title}</title>"
-        '<body style="font-family:system-ui,sans-serif;margin:48px 24px;max-width:520px">'
-        f"{body}</body></html>"))
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
+        '<meta name="color-scheme" content="light dark"><title>Not signed in \u00b7 Ground Control</title>'
+        '<link rel="icon" type="image/svg+xml" href="../static/mark.svg">'
+        '<script src="../static/theme.js"></script><link rel="stylesheet" href="../static/app.css"></head>'
+        '<body><div id="app" class="out"><main class="signin"><img src="../static/mark.svg" alt="">'
+        f"<div><h1>Not signed in</h1><p>{html.escape(why)}</p></div>"
+        '<a class="btn fill" href="../">Try again</a></main>'
+        "</div></body></html>"))
 
 
 async def auth_info(request: web.Request) -> web.Response:
@@ -311,14 +316,13 @@ def _drop_login(response: web.StreamResponse) -> None:
 async def auth_callback(request: web.Request) -> web.Response:
     login = request.app[LOGIN]
     if "error" in request.query or "code" not in request.query:
-        return _page("Not signed in", "<h1>Not signed in</h1><p>Home Assistant didn't sign you in.</p>"
-                     '<p><a href="../">Try again</a></p>')
+        return _not_signed_in("Home Assistant didn't sign you in.")
     try:
         tokens, back = await login.finish(request.query.get("state", ""), request.query["code"])
     except LoginError as err:
         _LOG.warning("login with Home Assistant failed: %s", err)
-        return _page("Not signed in", f"<h1>Not signed in</h1><p>{html.escape(str(err))}</p>"
-                     '<p><a href="../">Try again</a></p>')
+        why = str(err).rstrip(".")
+        return _not_signed_in(f"{why[:1].upper()}{why[1:]}.")
     _LOG.info("signed in with Home Assistant from %s", request.remote)
     # Back to where the browser was. The web UI gets its access token from /auth/refresh.
     response = web.Response(status=302, headers={"Location": "../" + back, "Cache-Control": "no-store"})
@@ -746,7 +750,7 @@ async def sessions_list(request: web.Request) -> web.Response:
 
     Filters: ``kind`` (voice or vision), ``device_id``, ``device`` (a kiosk by
     the name the list shows), ``person`` (a person's id or ``unknown``),
-    ``show`` (``cut`` or ``rej``), ``q`` (text in the kiosk or speaker) and
+    ``show`` (``cut`` or ``rej``), ``q`` (text in the kiosk, the speaker, what was said or what was seen) and
     ``since`` (seconds since the epoch)."""
     vm = request.app[VM]
     q = request.query
@@ -769,13 +773,14 @@ async def sessions_list(request: web.Request) -> web.Response:
 
 
 async def sessions_counts(request: web.Request) -> web.Response:
-    """Sessions in the last ``hours`` (24 by default) by kind and outcome."""
+    """Sessions in the last ``hours`` (24 by default) or since ``since`` (seconds since the epoch) by kind and outcome."""
     vm = request.app[VM]
     try:
         hours = max(1.0, min(float(request.query.get("hours", 24)), 24 * 31))
+        since = float(request.query["since"]) if request.query.get("since") else time.time() - hours * 3600
     except ValueError as err:
-        raise web.HTTPBadRequest(text="hours must be a number") from err
-    return web.json_response(await vm.run(vm.sessions.counts, time.time() - hours * 3600))
+        raise web.HTTPBadRequest(text="hours and since must be numbers") from err
+    return web.json_response(await vm.run(vm.sessions.counts, since))
 
 
 async def session_get(request: web.Request) -> web.Response:

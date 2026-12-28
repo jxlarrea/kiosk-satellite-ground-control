@@ -2,7 +2,7 @@
 
 Navigate to **People** in the Ground Control app.
 
-This page lists everyone Voice Match and Face Recognition can recognize. It holds each person's voice, face and color. The list on the left shows each person, whether their voice and face are enrolled and how many device models the voice is enrolled on.
+This page lists everyone Voice Match and Face Recognition can recognize. Each tile shows whether the person's face is enrolled and how many of your device models their voice is enrolled on. Open one for their voice, face and color.
 
 ## Adding a Person
 
@@ -16,14 +16,14 @@ A person without a voice or a face is never recognized. Someone with only a face
 
 A voice is recognized best on the device models it was enrolled on, since the same voice sounds different through an Echo Show and an Echo Dot. Enrollment always records with a kiosk's own microphone, so enroll each person once on every device model they talk to.
 
-1. On the person's page, **Device models** in the **Voice Match** card lists every device model in the house and the seconds of speech enrolled on each. Choose **Enroll** on a model or pick a kiosk under **Enroll on a kiosk** and choose **Enroll voice**.
+1. On the person's page, **Voice** lists every device model in the house and the seconds of speech enrolled on each. Choose **Enroll** on a model, pick the kiosk to record on and choose **Start**.
 2. The kiosk shows the text to read full screen in the kiosk's language. The Ground Control app shows the same text, so it can also be read from a phone.
 3. Read it aloud for about 45 seconds:
     - Talk the way you give commands instead of using a reading voice.
     - Start close to the kiosk and then move across the room.
     - Face away from the kiosk now and then.
 
-The sentence to read fills as it is spoken and moves on when it is full or after a pause. When another voice such as a TV talks, that part is left out and a banner shows it. The enrollment ends once 45 seconds of speech are counted. Choose **Enroll next** to go to the next device model the person isn't enrolled on.
+The sentence to read fills as it is spoken and moves on when it is full or after a pause. When another voice such as a TV talks, that part is left out and a banner shows it. The enrollment ends once 45 seconds of speech are counted. If another device model is left, a button takes you to it.
 
 If you stop an enrollment early with at least 10 seconds of speech, what was recorded is kept. The wake word is off during an enrollment, so reading the text never starts a voice command.
 
@@ -31,13 +31,13 @@ You can only enroll on kiosks with **Allow enrollment here** turned on in Kiosk 
 
 ### Recordings
 
-**Recordings** at the bottom of the **Voice Match** card opens the list of enrollments with the kiosk each was recorded on and how much speech it has. Deleting one rebuilds the person's voice without it.
+The number of recordings at the bottom of the **Voice** card opens the list of enrollments with the kiosk each was recorded on and how much speech it has. Deleting one rebuilds the person's voice without it.
 
 ### Adding a Voice from a Session
 
-Open a session where the person talked on the **Sessions** page and use **Use this voice** to add their speech from it to their voice. Only the user's speech is added. The other voices that were left out are not. This is useful for a device model nobody enrolled on yet or for a voice that has changed. See [Sessions](sessions.md#use-this-voice).
+Open a session where the person talked on the **Sessions** page and choose to add their speech to their voice from its menu. Only the user's speech is added. The other voices that were left out are not. This is useful for a device model nobody enrolled on yet or for a voice that has changed. See [Sessions](sessions.md#adding-the-speech-to-a-person).
 
-A voice is only ever made from audio you chose to add: an enrollment or a session's speech added with **Use this voice**. Nothing is added to it in the background. If a voice has changed or a kiosk in a new room doesn't recognize someone well, enroll once more on that kiosk.
+A voice is only ever made from audio you chose to add: an enrollment or a session's speech you added yourself. Nothing is added to it in the background. If a voice has changed or a kiosk in a new room doesn't recognize someone well, enroll once more on that kiosk.
 
 ## Face
 
@@ -45,22 +45,22 @@ Face Recognition matches the face of whoever is looking at a kiosk against the f
 
 ### Enrolling a Face
 
-A face is enrolled with a guided capture of about half a minute through a kiosk's own camera. Start it on the kiosk or from the person's **Vision Match** card here. To start it here, pick the kiosk under **Enroll on a kiosk** and choose **Enroll face**. Only kiosks with Face Recognition on are offered. The kiosk then shows the steps:
+A face is enrolled with a guided capture of about half a minute through a kiosk's own camera. Start it on the kiosk or from the person's **Face** card here. To start it here, pick the kiosk and choose **Capture face**. Only kiosks with Face Recognition on are offered. The kiosk then shows the steps:
 
 1. Look at the screen.
 2. Turn your head a little to one side.
 3. Now a little to the other side.
 4. Take a step back.
 
-Each step needs a few good pictures of the face. When a picture isn't good, the kiosk shows what is wrong: no face, more than one face, come closer, turn more or less, too dark. A different face is left out, so someone walking past doesn't end up in the enrollment. The person's page shows the capture's progress as it happens, wherever it was started. It shows the kiosk, the step, the pictures taken and what to fix. To stop early, use **Stop** on the kiosk.
+Each step needs a few good pictures of the face. When a picture isn't good, the kiosk shows what is wrong: no face, more than one face, come closer, turn more or less, too dark. A different face is left out, so someone walking past doesn't end up in the enrollment. The person's page shows the capture's progress as it happens, wherever it was started. It shows the kiosk, the step, the pictures taken and what to fix. To stop early, use **Stop** there or on the kiosk.
 
 If the capture stops early after the first step, what was captured is kept. Enrolling on another kiosk or in other light helps the face be recognized there.
 
-Ground Control keeps only small pictures of the face that are lined up and 112 pixels wide. Changing the Face Recognition model rebuilds the faces from them, so nobody has to enroll again. The **Vision Match** card shows them under **Face pictures**. **Captures** opens the list of captures with the kiosk each was taken on. Deleting a capture rebuilds the person's face without it.
+Ground Control keeps only small pictures of the face that are lined up and 112 pixels wide. Changing the Face Recognition model rebuilds the faces from them, so nobody has to enroll again. The **Face** card shows the ones from the latest capture. The number of captures below them opens the list of captures with the kiosk each was taken on. Deleting a capture rebuilds the person's face without it.
 
 ### How a Face Is Recognized
 
-A face looking at the kiosk is compared with every enrolled face. The face is named after two looks in a row above the **Threshold** under **Settings > Vision Match > Face Recognition** or after one very close match. The best match also has to be clearly ahead of the next person. Once named, the face is checked again every 2 seconds. When no face has looked at the kiosk for 3 seconds, nobody counts as in front of it.
+A face looking at the kiosk is compared with every enrolled face. The face is named after two looks in a row above the **Face threshold** under **Settings > Vision Match** or after one very close match. The best match also has to be clearly ahead of the next person. Once named, the face is checked again every 2 seconds. When no face has looked at the kiosk for 3 seconds, nobody counts as in front of it.
 
 Up to three faces looking at the kiosk are recognized at once. Each one is tracked from look to look by its position. The person at the kiosk is the one with the highest score. Someone else becomes the person at the kiosk only after scoring higher two checks in a row or when the person at the kiosk leaves. This keeps it from flipping between two people side by side. The kiosk's **Face** sensor shows the person at the kiosk and its **People in view** sensor shows everyone recognized. The kiosk's page and the vision sessions show the others in view too.
 
@@ -70,7 +70,7 @@ There is no check for a real person, so a photo or a video of an enrolled person
 
 ## Color
 
-**Color on the kiosk** is the person's color: the name before a command on the voice overlay, the listening arc on a device with a light ring, the ring around their picture on the recognition cards and the person's marks in the Ground Control app.
+Pick a person's color at the top of their page. It is used for the name before a command on the voice overlay, the listening arc on a device with a light ring, the ring around their picture on the recognition cards and the person's marks in the Ground Control app.
 
 ## Users & Roles in Kiosk Satellite
 
@@ -78,6 +78,6 @@ Link each enrolled person to their Kiosk Satellite profile under **Settings > Us
 
 ## Renaming and Forgetting
 
-**Rename** changes the name everywhere including the kiosks.
+**Rename** in the menu of a person's page changes the name everywhere including the kiosks.
 
-**Forget** deletes the person, their voice, their face and all their enrollment audio and face pictures. Kiosks set to answer allowed users stop answering them. A kiosk whose allowed users are all gone answers nobody until users are linked again under **Settings > Users & Roles** in Kiosk Satellite. Its page on the Kiosks page shows this.
+**Forget** in the same menu deletes the person, their voice, their face and all their enrollment audio and face pictures. Kiosks set to answer allowed users stop answering them. A kiosk whose allowed users are all gone answers nobody until users are linked again under **Settings > Users & Roles** in Kiosk Satellite. The Overview and the kiosk's page show this.

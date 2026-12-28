@@ -72,6 +72,11 @@ CREATE TABLE IF NOT EXISTS vision_days (
 """
 LOOK_DAYS = 31
 """How many days of each kiosk's look counts are kept."""
+LISTINGS = 2
+"""Which form of the listings the database holds, in its ``user_version``.
+1: with ``heard``, what the user said."""
+MAX_HEARD = 200
+"""The most characters of what the user said in a listing."""
 
 
 def new_id() -> str:
@@ -90,6 +95,15 @@ def id_time(sid: str) -> float | None:
         return None
 
 
+def heard(record: dict[str, Any]) -> str | None:
+    """What the user said first, as the assistant's speech to text heard it. Only
+    kiosks that send a ``transcript`` signal have it, and only while sessions keep their audio."""
+    for s in record.get("signals") or []:
+        if s.get("name") == "transcript" and isinstance(s.get("text"), str) and s["text"].strip():
+            return s["text"].strip()[:MAX_HEARD]
+    return None
+
+
 def listing(record: dict[str, Any]) -> dict[str, Any]:
     """What the Sessions list shows of a session, without its details."""
     stats = record.get("stats") or {}
@@ -100,12 +114,13 @@ def listing(record: dict[str, Any]) -> dict[str, Any]:
                     "duration_s": stats.get("duration_s"), "looks": stats.get("looks"),
                     "round_trip_ms": ((stats.get("ms") or {}).get("round_trip") or {}).get("p50"),
                     "ground_control_ms": ((stats.get("ms") or {}).get("ground_control") or {}).get("p50"),
-                    "frames": len(record.get("frames") or []), "model": record.get("model")})
+                    "frames": len(record.get("frames") or []), "model": record.get("model"),
+                    "people": record.get("people") or []})
         return out
     out.update({"mode": record.get("mode"), "policy": record.get("policy"),
                 "speaker": stats.get("speaker"), "end": stats.get("end"),
                 "audio_s": stats.get("audio_s"), "dropped_s": stats.get("dropped_s"),
-                "has_audio": record.get("has_audio", False)})
+                "has_audio": record.get("has_audio", False), "heard": heard(record)})
     return out
 
 
@@ -156,6 +171,7 @@ class SessionStore:
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.executescript(_SCHEMA)
         self._import_json()
+        self._relist()
         self.prune()
         self._prune_files()
 
@@ -371,7 +387,8 @@ class SessionStore:
             sql.append("outcome IN ('rejected', 'false_positive')")
         if q:
             sql.append("(COALESCE(device_name, device_id, '') || ' ' || COALESCE(speaker_name, "
-                       "CASE WHEN kind = 'voice' THEN 'unknown' ELSE 'vision' END)) LIKE ?")
+                       "CASE WHEN kind = 'voice' THEN 'unknown' ELSE 'vision' END) || ' ' || "
+                       "COALESCE(json_extract(listing, '$.heard'), json_extract(listing, '$.summary'), '')) LIKE ?")
             args.append(f"%{q}%")
         if since is not None:
             sql.append("started >= ?")
@@ -588,6 +605,20 @@ class SessionStore:
             self._db.close()
 
     # ── sessions from earlier versions ────────────────────────────────────
+
+    def _relist(self) -> None:
+        """What was said and who a camera recognized, into the listings that an earlier version saved without them."""
+        with self._lock:
+            if self._db.execute("PRAGMA user_version").fetchone()[0] >= LISTINGS:
+                return
+            rows = self._db.execute("SELECT id, record FROM sessions WHERE"
+                                    " (kind = 'voice' AND record LIKE '%\"transcript\"%')"
+                                    " OR (kind = 'vision' AND record LIKE '%\"people\"%')").fetchall()
+            self._db.execute("BEGIN")
+            self._db.executemany("UPDATE sessions SET listing = ? WHERE id = ?",
+                                 [(json.dumps(listing(json.loads(raw))), sid) for sid, raw in rows])
+            self._db.execute("COMMIT")
+            self._db.execute(f"PRAGMA user_version = {LISTINGS}")
 
     def _import_json(self) -> None:
         """Sessions saved as ``<id>.json`` files, into the database once."""

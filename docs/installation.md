@@ -51,7 +51,7 @@ You can also change the speaker model and session keeping in the app's [Settings
 
 ### Files and Backups
 
-People, voiceprints, faces, kiosks and saved sessions are stored in the app's own folder at `addon_configs/…_kiosk_satellite_ground_control`. You can open it with the Samba share and File editor apps. A Home Assistant backup that includes the app keeps all of it, so a restore brings back everyone's voiceprint and face. You can also make and download backups in the app under **Settings > Backup**. See [Backup and Moving](backup.md) to back it up or move it to another machine.
+People, voiceprints, faces, kiosks and saved sessions are stored in the app's own folder at `addon_configs/…_kiosk_satellite_ground_control`. You can open it with the Samba share and File editor apps. A Home Assistant backup that includes the app keeps all of it, so a restore brings back everyone's voiceprint and face. You can also make and download backups in the app under **Settings > Backups**. See [Backup and Moving](backup.md) to back it up or move it to another machine.
 
 ## Docker
 
@@ -285,7 +285,7 @@ Set `HA_TOKEN` to a long-lived access token to open the web app without logging 
 
 **Docker:** run `docker compose pull && docker compose up -d` or pull the image again and recreate the container. The data volume is kept.
 
-Ground Control checks GitHub for a new version a minute after it starts and every 12 hours after that. When there is one, a card at the top of **Overview** shows the version and links to what's new and to the repository. The check only asks GitHub for the list of versions. Set `UPDATE_CHECK=false` to turn it off. The Home Assistant app skips this check because Home Assistant offers its updates.
+Ground Control checks GitHub for a new version a minute after it starts and every 12 hours after that. When there is one, a notice at the top of the **Overview** shows the version and links to what's new and to the repository. The check only asks GitHub for the list of versions. Set `UPDATE_CHECK=false` to turn it off. The Home Assistant app skips this check because Home Assistant offers its updates.
 
 To move Ground Control to another machine or between the app and Docker, see [Backup and Moving](backup.md).
 

@@ -1,76 +1,42 @@
-// The shell: top bar, tabs, routing and sign-in.
-import { api, HomeAssistantDown, logIn, SignInNeeded } from "./api.js";
-import { h, icon } from "./ui.js";
+// The shell: the sections, the open page, routing and sign-in.
+import { HomeAssistantDown, logIn, ServiceDown, SignInNeeded } from "./api.js";
+import { refreshFacts, side } from "./nav.js";
+import { card, closeLayer, h, notice } from "./ui.js";
 
-const LINKS = [
-  ["https://github.com/jxlarrea/kiosk-satellite-ground-control", "GitHub", "github"],
-  ["https://buymeacoffee.com/jxlarrea", "Buy me a coffee", "coffee"],
-];
-
-const TABS = [
-  ["#/", "Overview", "overview"],
-  ["#/people", "People", "people"],
-  ["#/kiosks", "Kiosks", "kiosks"],
-  ["#/sessions", "Sessions", "sessions"],
-  ["#/settings", "Settings", "settings"],
-  ["#/logs", "Logs", "logs"],
-];
-
-const V = "?v=20261228e";
+const V = "?v=20261228r";
 const PAGES = {
   overview: () => import(`./pages/overview.js${V}`),
+  kiosks: () => import(`./pages/kiosks.js${V}`),
+  kiosk: () => import(`./pages/kiosk.js${V}`),
   people: () => import(`./pages/people.js${V}`),
+  person: () => import(`./pages/person.js${V}`),
   enroll: () => import(`./pages/enroll.js${V}`),
   sessions: () => import(`./pages/sessions.js${V}`),
   session: () => import(`./pages/session.js${V}`),
   settings: () => import(`./pages/settings.js${V}`),
-  kiosks: () => import(`./pages/kiosks.js${V}`),
   logs: () => import(`./pages/logs.js${V}`),
 };
+const SECTION = { kiosk: "kiosks", person: "people", enroll: "people", session: "sessions", logs: "settings" };
 
-let cleanup = null;
-
+/** The page and its parameters from the address after "#". */
 function route() {
-  const parts = (location.hash || "#/").slice(2).split("/").filter(Boolean).map(decodeURIComponent);
-  const [first, second] = parts;
-  if (!first) return ["overview", {}];
-  if (first === "people") return ["people", { id: second }];
-  if (first === "enroll") return ["enroll", { id: second, device: parts[2] }];
-  if (first === "sessions") return second ? ["session", { id: second }] : ["sessions", {}];
-  if (first === "settings") return ["settings", { area: second }];
-  if (first === "logs") return ["logs", {}];
-  // The kiosk pages used to be at #/live/<device>.
-  if (first === "kiosks" || first === "live") return ["kiosks", { id: second }];
-  return ["overview", {}];
+  const [path, query] = (location.hash || "#/").slice(2).split("?");
+  const parts = path.split("/").filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
+  const [first, second, third] = parts;
+  switch (first) {
+    case "people": return second ? ["person", { id: second }] : ["people", {}];
+    case "enroll": return ["enroll", { id: second, device: third }];
+    case "sessions": return second ? ["session", { id: second }] : ["sessions", { filters: Object.fromEntries(new URLSearchParams(query || "")) }];
+    // Logs used to be a page of its own.
+    case "logs": return ["logs", {}];
+    case "settings": return second === "logs" ? ["logs", {}] : ["settings", { area: second }];
+    // The kiosk pages used to be at #/live/<device>.
+    case "kiosks": case "live": return second ? ["kiosk", { id: second, tab: third }] : ["kiosks", {}];
+    default: return ["overview", {}];
+  }
 }
 
-/** The top bar: tabs on the main pages, a back arrow and a title on detail pages. */
-export function shell(tab, { title, back, actions = [] } = {}) {
-  const bar = back
-    ? h("header", { class: "bar detail" },
-        h("a", { class: "ib", href: back, "aria-label": "Back" }, icon("back")),
-        h("span", { class: "apptitle" }, title),
-        actions)
-    : h("header", { class: "bar" },
-        h("a", { class: "brand", href: "#/", "aria-label": "Kiosk Satellite Ground Control, Overview" },
-          h("img", { class: "brandmark", src: "static/mark.svg", alt: "" }),
-          h("span", { class: "brandtext" },
-            h("span", { class: "bt1" }, "Kiosk Satellite"),
-            h("span", { class: "bt2" }, "Ground Control"))),
-        h("nav", { class: "tabs", "aria-label": "Sections" },
-          TABS.map(([href, label, key]) => h("a", {
-            class: `tab ${key === tab ? "on" : ""}`, href, "aria-current": key === tab ? "page" : null,
-          }, label))),
-        // On narrower screens only the icons show, and the label is the link's name.
-        h("div", { class: "barlinks" },
-          LINKS.map(([href, label, ico]) => h("a", {
-            class: "barlink", href, target: "_blank", rel: "noreferrer", "aria-label": label, title: label,
-          }, icon(ico, 20), h("span", { class: "bl" }, label)))),
-        actions);
-  return bar;
-}
-
-/** The credit under every page, as in Kiosk Satellite's remote admin. */
+/** The credit under every page but the sign-in, as in Kiosk Satellite's remote admin. */
 function footer() {
   const link = (href, text) => h("a", { href, target: "_blank", rel: "noreferrer" }, text);
   return h("footer", { class: "made-by" },
@@ -85,57 +51,82 @@ async function signInPage() {
   try { info = await (await fetch("auth/info")).json(); } catch { /* service restarting */ }
   // HA_TOKEN opens the web UI: say why it didn't, then offer the login instead.
   const token = {
-    refused: "Home Assistant refused the token in HA_TOKEN. Set a valid long-lived access token and restart Ground Control, or log in below.",
-    unreachable: `Ground Control couldn't reach Home Assistant at ${info.ha_url} to check the token in HA_TOKEN. Reload this page once Home Assistant is up, or log in below.`,
+    refused: ["HA_TOKEN was refused", "Set a valid long-lived access token and restart Ground Control or log in below."],
+    unreachable: ["HA_TOKEN could not be checked", `Home Assistant didn't answer at ${info.ha_url}. Reload this page once it is up or log in below.`],
   }[info.token];
-  const body = info.login
-    ? [token ? h("div", { class: "row" }, h("div", { class: "grow" },
-        h("div", { class: "rt" }, info.token === "refused" ? "HA_TOKEN was refused" : "HA_TOKEN not checked"),
-        h("div", { class: "rd" }, token))) : null,
-      h("div", { class: "row" },
-        h("div", { class: "grow" },
-          h("div", { class: "rt" }, "Log in with your Home Assistant account"),
-          h("div", { class: "rd" }, `Sign in with your Home Assistant user name and password at ${info.ha_url}. You come back here afterwards.`)),
-        h("button", { class: "btn fill", onclick: logIn }, "Log in with Home Assistant"))]
-    : [h("div", { class: "empty" }, "Open Ground Control from the Home Assistant sidebar.")];
-  return [
-    shell(null),
-    h("main", { class: "page narrow" },
-      h("h1", { class: "ptitle" }, "Sign in"),
-      h("div", { class: "card" }, ...body)),
-  ];
+  return h("main", { class: "signin" },
+    h("img", { src: "static/mark.svg", alt: "" }),
+    h("div", {}, h("h1", {}, "Ground Control"),
+      h("p", {}, info.login ? "Use your Home Assistant account" : "Open Ground Control from the Home Assistant sidebar.")),
+    info.login && token ? notice({ title: token[0], text: token[1] }) : null,
+    info.login ? h("button", { class: "btn fill", type: "button", title: `You sign in at ${info.ha_url} and come back here.`, onclick: logIn }, "Log in with Home Assistant") : null);
 }
 
+const app = document.getElementById("app");
+const message = (text) => h("main", { class: "page", tabindex: "-1" }, card(h("div", { class: "empty" }, text)));
+
+let cleanup = null;
 let retry = null;
+let turn = 0;
+let shown = null; // the address of the page on screen
+
+/** Put a page on screen next to the sections, or alone with ``section`` null. */
+function show(section, main) {
+  closeLayer();
+  app.className = section === null ? "out" : "";
+  app.replaceChildren(...(section === null ? [main] : [side(section), h("div", { class: "main" }, main, footer())]));
+}
+
+const answers = () => fetch("health").then((r) => r.ok, () => false);
+const restart = async () => { if (await answers()) location.reload(); else render(); };
 
 async function render() {
+  const mine = ++turn;
   clearTimeout(retry);
-  if (cleanup) { try { cleanup(); } catch { /* page already gone */ } cleanup = null; }
-  const app = document.getElementById("app");
   const [name, params] = route();
+  const section = SECTION[name] || name;
+  const address = location.hash;
+  let out, main, wait = null;
   try {
-    const page = await PAGES[name]();
-    const out = await page.render(params);
-    app.replaceChildren(...[out.nodes].flat(), footer());
-    cleanup = out.cleanup || null;
-    window.scrollTo(0, 0);
+    let page;
+    // A page that couldn't be loaded stays failed in some browsers until the whole page loads again.
+    try { page = await PAGES[name](); } catch (err) {
+      if (await answers()) throw err;
+      wait = restart;
+      throw new ServiceDown("Ground Control can't be reached");
+    }
+    out = await page.render(params);
+    main = h("main", { class: "page", tabindex: "-1" }, out.nodes);
   } catch (err) {
-    if (err instanceof SignInNeeded) {
-      app.replaceChildren(...(await signInPage()), footer());
-      return;
-    }
-    if (err instanceof HomeAssistantDown) {
-      // Home Assistant restarting: keep the sign-in and come back on our own once it answers.
-      app.replaceChildren(shell(null), h("main", { class: "page narrow" },
-        h("div", { class: "card" }, h("div", { class: "empty" },
-          `${err.message}. Trying again in a few seconds. There is no need to log in again.`))), footer());
-      retry = setTimeout(render, 5000);
-      return;
-    }
-    app.replaceChildren(shell(null), h("main", { class: "page" },
-      h("div", { class: "card" }, h("div", { class: "empty" }, `Something went wrong: ${err.message}`))), footer());
+    if (err instanceof SignInNeeded) main = null;
+    // Home Assistant restarting: keep the sign-in and come back on our own once it answers.
+    else if (err instanceof HomeAssistantDown) { wait = render; main = message(`${err.message}. Trying again in a few seconds. There is no need to log in again.`); }
+    else if (err instanceof ServiceDown) { wait ??= render; main = message(`${err.message}. Trying again in a few seconds.`); }
+    else main = message(`Something went wrong: ${err.message}`);
   }
+  // Another page was opened while this one loaded.
+  if (mine !== turn) { out?.cleanup?.(); return; }
+  if (cleanup) { try { cleanup(); } catch { /* page already gone */ } }
+  cleanup = out?.cleanup || null;
+  if (main === null) {
+    const page = await signInPage();
+    if (mine !== turn) return;
+    show(null, page);
+    document.title = "Ground Control";
+    shown = null;
+    return;
+  }
+  const at = window.scrollY;
+  show(section, main);
+  document.title = out?.title ? `${out.title} \u00b7 Ground Control` : "Ground Control";
+  // The same page drawn again stays where it was. A new one starts at its top.
+  window.scrollTo(0, address === shown ? at : 0);
+  if (shown !== null && address !== shown) main.focus({ preventScroll: true });
+  shown = address;
+  if (wait) retry = setTimeout(wait, 5000);
+  else refreshFacts();
 }
 
 window.addEventListener("hashchange", render);
+window.addEventListener("gc-again", render);
 render();

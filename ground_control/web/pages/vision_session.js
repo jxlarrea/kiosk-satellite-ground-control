@@ -1,6 +1,10 @@
-import { api, audioUrl } from "../api.js";
-import { shell } from "../app.js";
-import { ask, chip, clock, h, icon, secs, section, toast } from "../ui.js";
+// One vision session: what the camera saw, what the kiosk did and how long it took.
+import { audioUrl } from "../api.js";
+import { chip, disc, fold, h, menu, pageHead, plural, secs, section } from "../ui.js";
+
+const FRAMES = 8;
+// Looks further apart than this don't belong to the same stretch.
+const GAP_S = 2.5;
 
 const ENDS = {
   idle: "Ended when nothing was seen for 10 s",
@@ -41,79 +45,119 @@ function outcomeLabel(e) {
   return e.type === "screensaver_dismissed" ? "Screensaver dismissed" : "Screensaver postponed";
 }
 
-/** The kiosk's lane: what it did, as labels at their times. A label that
- * would run into the one before it drops to a second row. */
+const ms = (v) => (v === null || v === undefined ? "" : `${Number(v).toFixed(v < 10 ? 1 : 0)} ms`);
+const fingers = (n) => plural(n, "finger");
+
+// ── Timeline ────────────────────────────────────────────────────────────
+
+/** Looks in a row that saw the same thing as one stretch: { from, to, ...what }. */
+function stretches(looks, total, what) {
+  const out = [];
+  looks.forEach((lk, i) => {
+    const next = looks[i + 1]?.t ?? total;
+    const to = Math.min(next, lk.t + GAP_S);
+    const now = what(lk);
+    const last = out[out.length - 1];
+    if (!now) return;
+    if (last && last.key === now.key && last.to >= lk.t) { last.to = to; last.text = now.text; }
+    else out.push({ ...now, from: lk.t, to });
+  });
+  return out;
+}
+
+function spanLane(label, spans, total) {
+  const track = h("div", { class: "spant" }, spans.map((s) => h("span", { class: `span ${s.cls}`, title: `${s.from.toFixed(1)} to ${s.to.toFixed(1)} s: ${s.text}`,
+    style: { left: `${(s.from / total) * 100}%`, width: `${((s.to - s.from) / total) * 100}%` } }, h("b", {}, s.text))));
+  // Words only where they fit. The others still have them on hover.
+  requestAnimationFrame(() => { for (const b of track.querySelectorAll("b")) if (b.offsetWidth > b.parentNode.clientWidth) b.remove(); });
+  return h("div", { class: "lane" }, h("span", { class: "lanel" }, label), track);
+}
+
+/** What the kiosk did, as labels at their times. A label that would run into
+ * the one before it drops to a second row. */
 function kioskLane(outcomes, total) {
-  const track = h("div", { class: "vlt vko" }, outcomes.map((e) => h("span", {
-    class: `vpill ${e.type === "gesture" ? "g" : ""}`, title: `${e.t} s: ${outcomeLabel(e)}`,
-    style: { left: `${(e.t / total) * 100}%` },
-  }, outcomeLabel(e))));
+  const track = h("div", { class: "pills" }, outcomes.map((e) => h("span", { class: `vpill ${e.type === "gesture" ? "g" : ""}`,
+    title: `${e.t} s: ${outcomeLabel(e)}`, style: { left: `${(e.t / total) * 100}%` } }, outcomeLabel(e))));
   requestAnimationFrame(() => {
     const width = track.clientWidth;
     const ends = [-Infinity, -Infinity];
     for (const pill of track.children) {
       const w = pill.offsetWidth;
-      let x = Math.min(pill.offsetLeft, width - w);
-      let row = ends.findIndex((end) => x >= end + 6);
-      if (row < 0) {
-        row = ends[0] <= ends[1] ? 0 : 1;
-        x = Math.min(Math.max(x, ends[row] + 6), width - w);
+      let x = Math.max(0, Math.min(pill.offsetLeft, width - w));
+      let at = ends.findIndex((end) => x >= end + 6);
+      if (at < 0) {
+        at = ends[0] <= ends[1] ? 0 : 1;
+        x = Math.max(0, Math.min(Math.max(x, ends[at] + 6), width - w));
       }
-      ends[row] = x + w;
+      ends[at] = x + w;
       pill.style.left = `${x}px`;
-      pill.style.top = `${row * 26}px`;
+      pill.style.top = `${at * 32}px`;
     }
     if (ends[1] === -Infinity) track.classList.add("one");
   });
-  return h("div", { class: "vlane" }, h("span", { class: "vll" }, "Kiosk"), track);
+  return h("div", { class: "lane" }, h("span", { class: "lanel" }, "Kiosk"), track);
 }
 
-const ms = (v) => (v === null || v === undefined ? "" : `${Number(v).toFixed(v < 10 ? 1 : 0)} ms`);
-const fingers = (n) => `${n} finger${n === 1 ? "" : "s"}`;
+/** Hand readings the look before or after agrees with. One on its own is
+ * most likely a hand moving between two shapes. */
+function heldReadings(looks) {
+  const hands = looks.filter((lk) => lk.want.includes("h"));
+  return new Set(hands.filter((lk, i) => lk.hand && [hands[i - 1], hands[i + 1]].some((o) => o?.hand && o.hand.fingers === lk.hand.fingers)));
+}
 
-/** One lane of the timeline: a mark at each look's time. */
-function lane(label, looks, total, mark) {
-  return h("div", { class: "vlane" },
-    h("span", { class: "vll" }, label),
-    h("div", { class: "vlt" }, looks.map((lk) => {
-      const m = mark(lk);
-      if (!m) return null;
-      return h("span", { class: `vm ${m.cls || ""}`, title: m.title, style: { left: `${(lk.t / total) * 100}%`, ...m.style } }, m.text || null);
-    })));
+/** One lane with a mark at each look's time. */
+function lane(label, looks, total, mark, tall = false) {
+  return h("div", { class: `lane ${tall ? "tall" : ""}` }, h("span", { class: "lanel" }, label), h("div", { class: "lanet" }, looks.map((lk) => {
+    const m = mark(lk);
+    return m ? h("span", { class: `vm ${m.cls}`, title: m.title, style: { left: `${(lk.t / total) * 100}%`, ...m.style } }, m.text || null) : null;
+  })));
+}
+
+/** Every look on its own, with how long it took. */
+function everyLook(looks, total, held) {
+  // A look's stages overlap, so newer looks carry their total.
+  const gc = (lk) => lk.ms?.total ?? Object.values(lk.ms || {}).reduce((a, b) => a + b, 0);
+  const top = Math.max(1, ...looks.map((lk) => Math.max(gc(lk), lk.rtt || 0)));
+  const swatch = (background, text, opacity = 1) => h("span", {}, h("i", { class: "swb", style: { background, opacity } }), text);
+  return [h("div", { class: "legend" }, swatch("var(--fill)", "Looking at the kiosk"), swatch("var(--other)", "Turned away"),
+    swatch("var(--warn)", "Fingers, faded when uncertain"), swatch("var(--fill)", "Time each look took", 0.7)),
+  h("div", { class: "lanes" },
+    lane("Face", looks, total, (lk) => (lk.face
+      ? { cls: lk.face.frontal ? "on" : "away", title: `${lk.t} s: ${plural(lk.face.count, "face")} ${lk.face.frontal ? "looking at the kiosk" : "turned away"}` }
+      : lk.want.includes("f") ? { cls: "none", title: `${lk.t} s: no face` } : null)),
+    lane("Hand", looks, total, (lk) => (lk.hand
+      ? { cls: `hand ${held.has(lk) ? "" : "brief"}`, text: lk.hand.fingers ?? "",
+        title: `${lk.t} s: ${lk.hand.gesture}${lk.hand.fingers != null ? `, ${fingers(lk.hand.fingers)}` : ""}${held.has(lk) ? "" : " (only on this look)"}` }
+      : lk.want.includes("h") ? { cls: "none", title: `${lk.t} s: no hand` } : null)),
+    lane("Time", looks, total, (lk) => ({ cls: "lat", title: `${lk.t} s: Ground Control ${ms(gc(lk))}${lk.rtt ? `, round trip ${ms(lk.rtt)}` : ""}`,
+      style: { height: `${Math.max(2, (gc(lk) / top) * 44)}px`, "--rtt": `${lk.rtt ? Math.max(2, (lk.rtt / top) * 44) : 0}px` } }), true))];
 }
 
 function timeline(record, total) {
   const looks = record.looks || [];
-  // A look's stages overlap, so newer looks carry their total.
-  const gc = (lk) => lk.ms?.total ?? Object.values(lk.ms || {}).reduce((a, b) => a + b, 0);
-  const top = Math.max(1, ...looks.map((lk) => Math.max(gc(lk), lk.rtt || 0)));
-  const outcomes = (record.events || []).filter((e) => OUTCOMES.includes(e.type));
-  // A reading the hand look before or after it agrees with. One on its own is
-  // most likely a hand moving between two shapes.
-  const handLooks = looks.filter((lk) => lk.want.includes("h"));
-  const held = new Set(handLooks.filter((lk, i) => lk.hand && [handLooks[i - 1], handLooks[i + 1]]
-    .some((o) => o?.hand && o.hand.fingers === lk.hand.fingers)));
+  const events = record.events || [];
+  const held = heldReadings(looks);
+  const known = events.filter((e) => e.type === "recognized" && e.name && e.at_kiosk !== false);
+  const face = stretches(looks.filter((lk) => lk.want.includes("f")), total, (lk) => {
+    if (!lk.face) return null;
+    if (!lk.face.frontal) return { key: "away", cls: "away", text: "Turned away" };
+    const name = known.findLast((e) => e.t <= lk.t)?.name;
+    return { key: "on", cls: "on", text: name || "Looking at the kiosk" };
+  });
+  const hand = stretches(looks.filter((lk) => lk.want.includes("h")), total, (lk) => {
+    if (!lk.hand) return null;
+    const n = held.has(lk) ? lk.hand.fingers : null;
+    return { key: `h${n}`, cls: "hand", text: n != null ? fingers(n) : "Hand" };
+  });
+  const outcomes = events.filter((e) => OUTCOMES.includes(e.type));
+  const all = h("div", {});
+  const deep = looks.length ? fold("Every look", all) : null;
+  // A long session has thousands of them, so they are only drawn once asked for.
+  deep?.addEventListener("toggle", () => { if (deep.open && !all.children.length) all.append(...everyLook(looks, total, held)); });
   return h("div", { class: "card tl" },
-    h("div", { class: "legend" },
-      h("span", {}, h("i", { class: "swb", style: { background: "var(--primary)" } }), "Face looking at the kiosk"),
-      h("span", {}, h("i", { class: "swb", style: { background: "var(--other)" } }), "Face turned away"),
-      h("span", {}, h("i", { class: "swb", style: { background: "var(--warn)" } }), "Hand and finger count (faded when uncertain)"),
-      h("span", {}, h("i", { class: "swb", style: { background: "var(--primary)", opacity: 0.5 } }), "Elapsed time")),
-    h("div", { class: "vlanes" },
-      outcomes.map((e) => h("div", { class: "mk vguide", style: { left: `calc(84px + (100% - 84px) * ${e.t / total})` } })),
-      outcomes.length ? kioskLane(outcomes, total) : null,
-      lane("Face", looks, total, (lk) => (lk.face
-        ? { cls: lk.face.frontal ? "on" : "away", title: `${lk.t} s: ${lk.face.count} face${lk.face.count === 1 ? "" : "s"} ${lk.face.frontal ? "looking at the kiosk" : "turned away"}` }
-        : lk.want.includes("f") ? { cls: "none", title: `${lk.t} s: no face` } : null)),
-      lane("Hand", looks, total, (lk) => (lk.hand
-        ? { cls: `hand ${held.has(lk) ? "" : "brief"}`, text: lk.hand.fingers ?? "",
-          title: `${lk.t} s: ${lk.hand.gesture}${lk.hand.fingers != null ? `, ${fingers(lk.hand.fingers)}` : ""}${held.has(lk) ? "" : " (only on this look)"}` }
-        : lk.want.includes("h") ? { cls: "none", title: `${lk.t} s: no hand` } : null)),
-      lane("Time", looks, total, (lk) => ({
-        cls: "lat", title: `${lk.t} s: Ground Control ${ms(gc(lk))}${lk.rtt ? `, round trip ${ms(lk.rtt)}` : ""}`,
-        style: { height: `${Math.max(2, (gc(lk) / top) * 40)}px`, "--rtt": `${lk.rtt ? Math.max(2, (lk.rtt / top) * 40) : 0}px` },
-      }))),
-    h("div", { class: "axis", style: { marginLeft: "84px" } }, h("span", {}, "0 s"), h("span", {}, secs(total / 2)), h("span", {}, secs(total))));
+    h("div", { class: "spans" }, spanLane("Face", face, total), looks.some((lk) => lk.want.includes("h")) ? spanLane("Hand", hand, total) : null,
+      outcomes.length ? kioskLane(outcomes, total) : null),
+    h("div", { class: "axis spanaxis" }, h("span", {}, "0 s"), h("span", {}, secs(total / 2)), h("span", {}, secs(total))), deep);
 }
 
 function steps(record) {
@@ -148,10 +192,10 @@ function steps(record) {
     if (e.type === "recognized") out.push([`${e.name || "Someone"} recognized`, `Score ${e.score} against their enrolled face.${e.at_kiosk === false ? " They were in view while someone else was at the kiosk." : ""}`, e.t]);
     if (e.type === "end") out.push(["End", `${ENDS[e.reason] || "Ended"}.`, e.t]);
   }
-  return out.sort((a, b) => a[2] - b[2]).map(([title, desc, t]) => h("div", { class: "row" },
-    h("div", { class: "grow" }, h("div", { class: "rt" }, title), h("div", { class: "rd" }, desc)),
-    h("span", { class: "t" }, `${Number(t).toFixed(2)} s`)));
+  return out.sort((a, b) => a[2] - b[2]);
 }
+
+// ── Speed ───────────────────────────────────────────────────────────────
 
 const TIMES = [
   ["ground_control", "Ground Control", "The whole look on Ground Control: reading the frame and running the models."],
@@ -179,31 +223,34 @@ function gestureTimes(record) {
   });
 }
 
-function performance(record) {
+function speed(record) {
   const stats = record.stats || {};
   const t = stats.ms || {};
-  const cell = (v, label) => h("span", { class: "pv" }, h("b", {}, ms(v)), h("small", {}, label));
-  const rows = TIMES.filter(([k]) => t[k]?.p50 != null).map(([k, label, about]) => h("div", { class: "row" },
-    h("div", { class: "grow" }, h("div", { class: "rt" }, label), h("div", { class: "rd" }, about)),
-    h("span", { class: "pvs" }, cell(t[k].p50, "median"), cell(t[k].p95, "95%"), cell(t[k].max, "slowest"))));
-  const lost = [];
-  if (stats.dropped) lost.push(`${stats.dropped} frame${stats.dropped === 1 ? "" : "s"} dropped for a newer one`);
-  if (stats.failed) lost.push(`${stats.failed} frame${stats.failed === 1 ? "" : "s"} that couldn't be read`);
-  return h("div", { class: "card" },
-    rows.length ? rows : h("div", { class: "empty" }, "No times for this session."),
-    gestureTimes(record).map(({ e, s: took }) => h("div", { class: "row" },
-      h("div", { class: "grow" }, h("div", { class: "rt" }, `Gesture, ${outcomeLabel(e)}`),
-        h("div", { class: "rd" }, took === null
-          ? "Ground Control didn't read this hand. The kiosk read it with its own model."
-          : "The time from the first look that read the finger count until the action ran. It includes the gesture's hold time.")),
-      took === null ? null : h("span", { class: "pvs" }, h("span", { class: "pv" }, h("b", {}, `${took.toFixed(2)} s`), h("small", {}, "to the action"))))),
-    h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rd" },
-      `${stats.looks} looks: ${stats.face_looks} for faces and ${stats.hand_looks} for hands. ${lost.length ? `${lost.join(" and ")}.` : "No frames lost."}`))));
+  const kept = TIMES.filter(([k]) => t[k]?.p50 != null);
+  const gestures = gestureTimes(record);
+  const took = gestures.find((g) => g.s !== null);
+  const big = [[t.ground_control?.p50 != null ? ms(t.ground_control.p50) : null, "typical look"], [t.round_trip?.p50 != null ? ms(t.round_trip.p50) : null, "round trip"],
+    [took ? `${took.s.toFixed(2)} s` : null, "hand to action"]].filter(([v]) => v);
+  const lost = [stats.dropped ? `${plural(stats.dropped, "frame")} dropped for a newer one` : null,
+    stats.failed ? `${plural(stats.failed, "frame")} that couldn't be read` : null].filter(Boolean);
+  const table = h("table", { class: "mini" },
+    h("thead", {}, h("tr", {}, ["Step", "Typical", "95%", "Slowest"].map((x) => h("th", { scope: "col" }, x)))),
+    h("tbody", {}, kept.map(([k, label, about]) => h("tr", { title: about }, h("td", {}, label), [t[k].p50, t[k].p95, t[k].max].map((v) => h("td", {}, ms(v)))))));
+  return section("Speed", h("div", { class: "card" },
+    big.length ? h("div", { class: "stats spd" }, big.map(([v, label]) => h("div", { class: "stat" }, h("b", {}, v), h("span", {}, label))))
+      : h("div", { class: "empty" }, "No times for this session."),
+    gestures.length > 1 || gestures.some((g) => g.s === null) ? gestures.map(({ e, s }) => h("div", { class: "row slim nowrap" }, h("div", { class: "grow" }, h("div", { class: "rt" }, outcomeLabel(e)),
+      s === null ? h("div", { class: "rd" }, "Read on the kiosk with its own model") : null), s === null ? null : h("span", { class: "val" }, `${s.toFixed(2)} s`))) : null,
+    kept.length ? fold("Time for each step", table) : null,
+    h("div", { class: "row slim" }, h("div", { class: "rd" }, `${plural(stats.looks ?? 0, "look")}, ${stats.face_looks ?? 0} for faces and ${stats.hand_looks ?? 0} for hands. ${
+      lost.length ? `${lost.join(" and ")}.` : "No frames lost."}`))),
+  { help: ["Typical look: how long Ground Control took to read a frame and run the models.", "Round trip: from the kiosk sending a frame until its result came back.",
+    "Hand to action: from the first look that read the finger count until the action ran, with the gesture's hold time."] });
 }
 
 /** A kept frame, upright, with the faces and the hand drawn on it. */
 function frame(id, f, styles) {
-  const canvas = h("canvas", { class: "vf", role: "img", "aria-label": `${REASONS[f.reason] || "Look"} at ${f.t} s` });
+  const canvas = h("canvas", { role: "img", "aria-label": `${REASONS[f.reason] || "Look"} at ${f.t} s` });
   audioUrl(`api/sessions/${id}/frames/${f.n}`).then((url) => {
     const img = new Image();
     img.onload = () => {
@@ -238,58 +285,45 @@ function frame(id, f, styles) {
     };
     img.src = url;
   }).catch(() => canvas.replaceWith(h("div", { class: "empty" }, "This frame is gone.")));
-  return h("figure", { class: "vfig" }, canvas,
-    h("figcaption", {}, h("span", {}, REASONS[f.reason] || "Look"), h("span", { class: "sub" }, `${Number(f.t).toFixed(2)} s`)));
+  return h("figure", { class: "frame" }, canvas,
+    h("figcaption", {}, h("span", {}, REASONS[f.reason] || "Look"), h("span", {}, `${Number(f.t).toFixed(1)} s`)));
 }
 
-export async function renderVision(record) {
-  const id = record.id;
+/** The kept frames, the first few at once and the rest when asked for. */
+function framesCard(record) {
+  const frames = record.frames || [];
+  if (!frames.length) return section("Frames", h("div", { class: "card" }, h("div", { class: "empty" }, "No frames were kept for this session.")), { help: "Keep frames is under Settings > Vision Match." });
+  const css = getComputedStyle(document.documentElement);
+  const styles = { other: css.getPropertyValue("--other").trim(), warn: css.getPropertyValue("--warn").trim() };
+  const some = frames.length > FRAMES + 2 ? frames.slice(0, FRAMES) : frames;
+  const grid = h("div", { class: "frames" }, some.map((f) => frame(record.id, f, styles)));
+  if (some.length < frames.length) {
+    const more = h("button", { class: "more", type: "button", onclick: () => more.replaceWith(...frames.slice(FRAMES).map((f) => frame(record.id, f, styles))) }, `Show all ${frames.length} frames`);
+    grid.append(more);
+  }
+  return section("Frames", grid, { help: "Faces looking at the kiosk are outlined in green, faces turned away in gray and the hand in amber with its finger count." });
+}
+
+export async function renderVision(record, people, { startedAt, stepList, downloadButton, deleteItem }) {
   const stats = record.stats || {};
   const total = Math.max(0.5, stats.duration_s || 0);
   const where = record.device_name || record.device_id || "Unknown kiosk";
-  const css = getComputedStyle(document.documentElement);
-  const styles = { primary: css.getPropertyValue("--primary").trim(), other: css.getPropertyValue("--other").trim(),
-    warn: css.getPropertyValue("--warn").trim() };
-
-  const remove = async () => {
-    if (!await ask({ title: "Delete this session?", text: "Its frames are deleted too.", ok: "Delete", danger: true })) return;
-    await api(`api/sessions/${id}`, { method: "DELETE" });
-    location.hash = "#/sessions";
-  };
-  const download = async () => {
-    try {
-      const a = h("a", { href: await audioUrl(`api/sessions/${id}/download`), download: `ground-control-session-${id}.zip` });
-      a.click();
-    } catch (err) { toast(`Couldn't download the session: ${err.message}`); }
-  };
-
-  const frames = record.frames || [];
+  const seen = (record.people || []).map((p) => people.find((x) => x.id === p.id) || p);
+  const who = seen.length ? seen[0].name : "Vision";
+  const lines = [["Models", modelsText(record)], ["Runs on", record.on_gpu ? "GPU" : "CPU"],
+    ["Recognized", seen.length ? seen.map((p, i) => [i ? ", " : null, h("a", { href: `#/people/${p.id}` }, p.name)]) : null],
+    ["Continues", record.continues ? h("a", { href: `#/sessions/${record.continues}` }, "The session before this one") : null]].filter(([, v]) => v);
   return {
+    title: `${who} on ${where}`,
     nodes: [
-      shell("sessions", {
-        back: "#/sessions", title: `${where}, ${clock(record.started)}`,
-        actions: [
-          h("button", { class: "ib", "aria-label": "Download the session", title: "Download the session: its frames, details and log", onclick: download }, icon("download")),
-          h("button", { class: "ib", "aria-label": "Delete session", onclick: remove }, icon("trash")),
-        ],
-      }),
-      h("main", { class: "page" },
-        h("div", { class: "chips" },
-          (record.summary || []).map((w) => chip(w, `big ${/dismissed|→/.test(w) ? "c-ok" : "c-info"}`)),
-          chip(`Vision Match, ${secs(stats.duration_s)}`, "big", icon("eye", 16)),
-          (record.people || []).map((p) => h("a", { class: "chip big", href: `#/people/${p.id}` }, p.name)),
-          chip(`${modelsText(record)}, ${record.on_gpu ? "GPU" : "CPU"}`, "big"),
-          record.continues ? h("a", { class: "chip big", href: `#/sessions/${record.continues}` }, "Goes on from an earlier session") : null),
-        section("Timeline"),
-        timeline(record, total),
-        h("div", { class: "cols" },
-          h("section", {}, section("Steps"), h("div", { class: "card" }, steps(record))),
-          h("section", {}, section("Performance"), performance(record))),
-        section("Frames"),
-        frames.length
-          ? h("div", { class: "card vfcard" }, h("div", { class: "vframes" }, frames.map((f) => frame(id, f, styles))),
-            h("div", { class: "hint" }, icon("info", 18), "Faces looking at the kiosk are outlined in green, faces turned away in gray and the hand in amber with its finger count."))
-          : h("div", { class: "card" }, h("div", { class: "empty" }, "No frames were kept for this session. Keep frames is in Settings > Vision Match."))),
+      pageHead(`${who} on ${where}`, { back: "#/sessions", lead: seen.length ? disc(seen[0], "mid") : null, sub: `${startedAt(record.started)}, ${secs(stats.duration_s)}`,
+        actions: [downloadButton(record.id), menu([deleteItem(record.id, "Its frames are deleted too.")])] }),
+      record.summary?.length ? h("div", { class: "chips" }, record.summary.map((w) => chip(w, /dismissed|→/.test(w) ? "c-ok" : "c-info"))) : null,
+      framesCard(record),
+      section("Timeline", timeline(record, total)),
+      h("div", { class: "cols" }, section("What happened", stepList(steps(record))),
+        h("div", { class: "stack" }, speed(record),
+          section("Details", h("div", { class: "card" }, h("dl", { class: "facts" }, lines.map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))))))),
     ],
   };
 }

@@ -19,7 +19,7 @@ Turn the features on for each kiosk in Kiosk Satellite under **Settings > Ground
 | Enable Vision Match | Sends the camera's frames to Ground Control for the features below. Needs the camera and Ground Control. |
 | Enable Face Detection | Runs Face Detection on Ground Control. With it off, Face Detection runs on the device. |
 | Enable Face Recognition | Fills the kiosk's **Face** and **People in view** sensors in Home Assistant. Needs Face Detection on Ground Control. |
-| Confirm voices with faces | Accepts a voice under the **Threshold** as the person recognized at the kiosk. Needs Voice Match. See [Confirmed by the Face](voice-match.md#confirmed-by-the-face). |
+| Confirm voices with faces | Accepts a voice under the **Recognition threshold** as the person recognized at the kiosk. Needs Voice Match. See [Confirmed by the Face](voice-match.md#confirmed-by-the-face). |
 | Enable Hand Gestures | Runs Hand Gestures on Ground Control. With it off, Hand Gestures runs on the device. |
 | Presence sensors | Adds the **Presence** and **Looking at the kiosk** binary sensors to Home Assistant. Off by default. See [Looks](#looks). |
 
@@ -54,13 +54,13 @@ Hand Gestures finds a raised hand in a look and counts the fingers held up. A fi
 
 On kiosk frames from 1 to 3 m, the finger count was right in 91% of frames with Light and 96% with Accurate. With the models on the kiosk it was 28%.
 
-**Hand sensitivity** under **Settings > Vision Match > Hand Gestures** sets the smallest hand counted, by the longer side of its box. At the default of 50 that is about 9% of the frame. A smaller hand counts as no hand. It opens no vision session and doesn't reach the kiosk's gestures. Lower it if a hand that is only a small part of the frame, such as one cut off at its edge, shows up in vision sessions. Hands that gave a finger count on kiosk frames were 10% of the frame or more.
+**Hand sensitivity** under **Settings > Vision Match** sets the smallest hand counted, by the longer side of its box. At the default of 50 that is about 9% of the frame. A smaller hand counts as no hand. It opens no vision session and doesn't reach the kiosk's gestures. Lower it if a hand that is only a small part of the frame, such as one cut off at its edge, shows up in vision sessions. Hands that gave a finger count on kiosk frames were 10% of the frame or more.
 
 ## Face Recognition
 
 Face Recognition compares each face looking at the kiosk with the faces enrolled on the People page. Enroll each person's face once with a guided capture of about half a minute through a kiosk's camera. See [Face](people.md#face) for the capture.
 
-- **A face is named after two looks in a row above the Threshold** or after one very close match. The best match also has to be clearly ahead of the next person.
+- **A face is named after two looks in a row above the Face threshold** or after one very close match. The best match also has to be clearly ahead of the next person.
 - **A recognized face is checked again every 2 seconds.** A face not named yet is checked on every look for its first 2 seconds and once a second after that, so a guest standing at the kiosk costs little.
 - **Up to three faces are recognized at once.** The person at the kiosk is the one with the highest score. Someone else becomes the person at the kiosk only after scoring higher two checks in a row or when the person at the kiosk leaves. This keeps it from flipping between two people side by side.
 - **Nobody counts as in front of the kiosk** once no face has looked at it for 3 seconds.
@@ -83,14 +83,14 @@ A vision session shows who was recognized. It also shows when the kiosk skipped 
 
 ### Face Light
 
-In a dark room a face can score under the Threshold even when it belongs to someone enrolled. With **Face light** on under **Settings > Screensaver > Face Detection** in Kiosk Satellite, the kiosk turns on its screen light or its flashlight for that face. See [In the Dark](https://github.com/jxlarrea/kiosk-satellite/blob/main/docs/screensavers.md#in-the-dark) in the Kiosk Satellite docs for the settings.
+In a dark room a face can score under the **Face threshold** even when it belongs to someone enrolled. With **Face light** on under **Settings > Screensaver > Face Detection** in Kiosk Satellite, the kiosk turns on its screen light or its flashlight for that face. See [In the Dark](https://github.com/jxlarrea/kiosk-satellite/blob/main/docs/screensavers.md#in-the-dark) in the Kiosk Satellite docs for the settings.
 
 Ground Control decides when a light would help. All of these have to be true:
 
 - **The face looks at the kiosk** in the current look.
 - **The face is close.** It is at least 10% of the frame's longer side wide, which is about a meter from a tablet's camera and 70 cm from a wide one.
 - **The face is dark.** Its average brightness is under 45 out of 255. A face capture refuses a face under the same limit as too dark.
-- **The face partly matches someone enrolled.** Its score is at least half the Threshold.
+- **The face partly matches someone enrolled.** Its score is at least half the Face threshold.
 - **The face still has no name** a second after its first check and after at least two checks.
 
 Motion alone, someone passing by, a face far away, a face turned away, a guest and a face in good light never ask for a light. The kiosk also turns the light on by itself when someone touches a screensaver that only allowed users dismiss in a dark room, since Ground Control can't ask for a light for a face the camera doesn't see. In a week of sessions from four kiosks, about 8 in 10 dark faces close to a kiosk were named within a second without any light. Of the dark faces that got a name at all, 98% scored at least half the Threshold on their first look.
@@ -119,7 +119,7 @@ Both hand models are trained on HaGRIDv2 gestures. What each choice changes:
 
 In the [Vulkan image](installation.md#amd-gpu), Face Detection and Hand Gestures are Accurate by default when the GPU runs the Accurate model in 50 ms or less. Ground Control times both at start.
 
-Each model's row shows its time on this machine once the models load. Changing the Face Recognition model rebuilds everyone's face from the kept pictures, so nobody has to enroll again. Each Face Recognition model has its own **Threshold**.
+Each model's row shows its time on this machine once the models load. Changing the Face Recognition model rebuilds everyone's face from the kept pictures, so nobody has to enroll again. Each Face Recognition model has its own **Face threshold**.
 
 ### Time per Look
 
@@ -151,15 +151,13 @@ With every model on Accurate, Vision Match keeps about 0.25 GB of GPU memory on 
 | Face Detection | Accurate with an NVIDIA GPU, else Light | Light or Accurate. See [Vision Models](#vision-models). |
 | Hand Gestures | Accurate with an NVIDIA GPU, else Light | Light or Accurate. On a CPU, Accurate lowers the looks a second each kiosk gets. |
 | Face Recognition | Accurate with an NVIDIA GPU, an x86 CPU or an Apple M-series chip, else Light | Light or Accurate. Faces are rebuilt from their pictures when it changes, so nobody has to enroll again. |
-| Runs on | | NVIDIA GPU (CUDA) or CPU. The CUDA option sets it in the same way as the speaker model. |
-| Looks a second | | The face looks and hand looks a second one kiosk can get. It is measured on this machine when the models load. |
-| **Hand Gestures** | | |
-| Hand sensitivity | 50 | From 1 to 100. It sets the smallest hand counted, by the longer side of its box: about 9% of the frame at 50, 13% at 30 and any size at 100. See [Hand Gestures](#hand-gestures). |
-| **Frames** | | |
+| **Camera frames** | | |
 | Keep frames | on | Keeps up to 8 camera frames for each vision session. See [Vision Sessions](sessions.md#vision-sessions). |
-| Delete all frames | | Deletes every kept frame right away. The sessions themselves are kept. |
-| **Face Recognition** | | |
-| Threshold | Accurate 0.3, Light 0.35 | How close a face has to be to count as someone enrolled. Higher means fewer mix-ups and more unknown faces. Each Face Recognition model has its own. |
-| Faces enrolled | | People with a face enrolled. |
+| Saved now | | How many frames are kept and their size. **Delete all** deletes every kept frame right away. The sessions themselves are kept. |
+| **Fine tuning** | | |
+| Face threshold | Accurate 0.3, Light 0.35 | How close a face has to be to count as someone enrolled. Higher means fewer mix-ups and more unknown faces. Each Face Recognition model has its own. |
+| Hand sensitivity | 50 | From 1 to 100. It sets the smallest hand counted, by the longer side of its box: about 9% of the frame at 50, 13% at 30 and any size at 100. See [Hand Gestures](#hand-gestures). |
 
-The **Threshold** is a starting point. If a face is taken for someone else, raise it. If a person is often unknown, enroll their face again on that kiosk or in that light before lowering it a little.
+What the models run on is shown under **Settings > System > Performance**.
+
+The **Face threshold** is a starting point. If a face is taken for someone else, raise it. If a person is often unknown, enroll their face again on that kiosk or in that light before lowering it a little.

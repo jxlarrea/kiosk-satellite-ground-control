@@ -18,6 +18,9 @@ let auth = null; // { access_token, expires }
 let noLogin = false; // /auth/refresh found no login: don't ask again until one
 let haDown = false; // the last refresh couldn't reach Home Assistant
 
+/** Ground Control itself didn't answer, as while it restarts. */
+export class ServiceDown extends Error {}
+
 /** A login kept in this browser before the cookie: handed over once. */
 function oldLogin() {
   try { return JSON.parse(localStorage.getItem(OLD_AUTH_KEY)); } catch { return null; }
@@ -99,7 +102,7 @@ export async function logOut() {
   location.reload();
 }
 
-export async function api(path, { method = "GET", json, body, type } = {}) {
+async function request(path, { method = "GET", json, body, type } = {}) {
   const init = { method, headers: {} };
   if (json !== undefined) {
     init.body = JSON.stringify(json);
@@ -108,14 +111,25 @@ export async function api(path, { method = "GET", json, body, type } = {}) {
     init.body = body;
     if (type) init.headers["Content-Type"] = type;
   }
-  const r = await signedFetch(path, init);
+  let r;
+  try { r = await signedFetch(path, init); } catch { throw new ServiceDown("Ground Control can't be reached"); }
   if (r.status === 401 && haDown) throw new HomeAssistantDown("Home Assistant can't be reached");
   if (r.status === 401) throw new SignInNeeded();
   if (r.status === 503) throw new HomeAssistantDown(await r.text());
-  if (!r.ok) throw new Error((await r.text()) || r.statusText);
+  if (!r.ok) throw Object.assign(new Error((await r.text()) || r.statusText), { status: r.status });
+  return r;
+}
+
+export async function api(path, options) {
+  const r = await request(path, options);
   if (r.status === 204) return null;
   const ct = r.headers.get("Content-Type") || "";
   return ct.includes("json") ? r.json() : r;
+}
+
+/** A blob URL for a file to save, whatever its type. api() would parse a JSON file. */
+export async function fileUrl(path) {
+  return URL.createObjectURL(await (await request(path)).blob());
 }
 
 /** A blob URL for audio, since an <audio> tag can't send the sign-in header. */

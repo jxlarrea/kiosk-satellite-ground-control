@@ -22,14 +22,14 @@ On each kiosk, in Kiosk Satellite:
 1. Go to **Settings > Ground Control** and turn on **Enable Ground Control**. Ground Control is discovered automatically on the same network.
 2. The status row shows **Waiting for approval**.
 
-In Ground Control, open **Kiosks**, pick the kiosk and choose **Approve**. The kiosk's status row changes to **Connected**.
+In Ground Control, choose **Approve** next to the kiosk on the **Overview** or the **Kiosks** page. The kiosk's status row changes to **Connected**.
 
 See [Kiosks](kiosks.md).
 
 ## 3. Enroll People
 
 1. In Ground Control, open **People**, choose **Add a person** and enter their name.
-2. On their page, choose **Enroll** on a device model they talk to or pick a kiosk under **Enroll on a kiosk** and choose **Enroll voice**.
+2. On their page, choose **Enroll** on a device model they talk to and then **Start**.
 3. They read the text on the kiosk aloud for about 45 seconds while walking slowly around the room.
 
 Enroll each person once on every device model they talk to. For example, enroll them once on an Echo Show and once on an Echo Dot. See [People](people.md).
@@ -51,7 +51,7 @@ On each kiosk with a camera, in Kiosk Satellite, go to **Settings > Ground Contr
 To enroll a face:
 
 1. In Ground Control, open **People** and pick the person.
-2. In their **Vision Match** card, pick a kiosk under **Enroll on a kiosk** and choose **Enroll face**. You can also start it on the kiosk with **Enroll a face** under **Settings > Ground Control > Vision Match**.
+2. In their **Face** card, pick a kiosk and choose **Capture face**. You can also start it on the kiosk with **Enroll a face** under **Settings > Ground Control > Vision Match**.
 3. They follow the steps on the kiosk for about half a minute: look at the screen, turn a little to each side and take a step back.
 
 Face Recognition is a convenience and not a lock, since a photo of an enrolled person can be recognized as them. See [Vision Match](vision-match.md).
@@ -60,11 +60,11 @@ Face Recognition is a convenience and not a lock, since a photo of an enrolled p
 
 Say the wake word and a command with a TV on. On the kiosk, the name of the person talking shows before the command. In Ground Control, the kiosk's page shows each voice check as it happens. The session also shows up on the **Sessions** page with what was sent to the assistant.
 
-With Vision Match on, walk up to the kiosk and look at it. A card on the kiosk shows the person recognized and the kiosk's **Face** sensor in Home Assistant shows their name. The kiosk's page in Ground Control shows each look under **What it sees**. The vision session shows up on the **Sessions** page with the faces and hands seen and what the kiosk did.
+With Vision Match on, walk up to the kiosk and look at it. A card on the kiosk shows the person recognized and the kiosk's **Face** sensor in Home Assistant shows their name. The kiosk's page in Ground Control shows each look under **In view**. The vision session shows up on the **Sessions** page with the faces and hands seen and what the kiosk did.
 
 If something doesn't work as expected, see [Logs and Issues](logs.md).
 
 ## Optional
 
 - **Users & Roles and personal commands:** link each person's Ground Control profile, Home Assistant `person`, personal calendar, to-do list and Music Assistant playlist under **Settings > Users & Roles** in Kiosk Satellite so profile switching and `"my"` voice commands follow whoever is recognized. See [People](people.md#users--roles-in-kiosk-satellite).
-- **LLM conversation agents:** paste the template from **Settings > General > Conversation agents** into the agent's instructions so the speaker's name is passed to the agent. See [Settings](settings.md#conversation-agents).
+- **LLM conversation agents:** paste the template from **Settings > System > Tell your assistant who is speaking** into the agent's instructions so the speaker's name is passed to the agent. See [Settings](settings.md#conversation-agents).

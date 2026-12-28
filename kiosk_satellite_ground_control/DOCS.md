@@ -21,7 +21,7 @@ With **Enable Trimming** on in Kiosk Satellite, a kiosk sends everything its mic
 
 With **Talk right after the wake word** on in Kiosk Satellite too, the end of the wake word is left out of the command, like the "xa" of "Alexa". **Use Wake Word Aligner** under **Settings > Voice Match** turns that off.
 
-With **Isolation** on in the panel, under **Settings > Voice Match**, the command goes out when the user stops talking, with the voices under their words removed too. Each kiosk can turn it off with **Enable Isolation** in Kiosk Satellite. It needs the Accurate speaker model. On a CPU each command waits about a second for it, so it is meant for an NVIDIA GPU.
+With **Use Isolation** on in the panel under **Settings > Voice Match**, the command goes out when the user stops talking, with the voices under their words removed too. Each kiosk can turn it off with **Enable Isolation** in Kiosk Satellite. It needs the Accurate speaker model. On a CPU each command waits about a second for it, so it is meant for an NVIDIA GPU.
 
 ## Options
 
@@ -38,17 +38,17 @@ With **Isolation** on in the panel, under **Settings > Voice Match**, the comman
 
 ## Files and backups
 
-People, voiceprints, kiosks and saved sessions are in the app's folder, `addon_configs/…_kiosk_satellite_ground_control`, which the Samba share and File editor apps show. A Home Assistant backup that includes this app keeps all of it, so a restore brings back everyone's voiceprint. You can also make and download backups in the app under **Settings > Backup**.
+People, voiceprints, kiosks and saved sessions are in the app's folder, `addon_configs/…_kiosk_satellite_ground_control`, which the Samba share and File editor apps show. A Home Assistant backup that includes this app keeps all of it, so a restore brings back everyone's voiceprint. You can also make and download backups in the app under **Settings > Backups**.
 
 ## Reporting an issue
 
-Open **Logs** in the panel and select **Download**. The file holds what Ground Control did since it started, with the version, the speaker model, the settings and every kiosk at the top. Attach it to the issue. Tokens never reach the log. If you can make the problem happen again, turn on **Detailed logs** first, repeat it and then download. Detailed logs stay on until Ground Control restarts.
+Open **Settings > Logs** in the panel and select **Download**. The file holds what Ground Control did since it started, with the version, the speaker model, the settings and every kiosk at the top. Attach it to the issue. Tokens never reach the log. If you can make the problem happen again, turn on **Detailed** first, repeat it and then download. Detailed logs stay on until Ground Control restarts.
 
 ## Kiosk Satellite
 
 Kiosks sign in with the Home Assistant token they already have. Kiosks on the same network find the service on their own. For a kiosk on another network, enter this machine's address and port 10900 under **Settings > Ground Control** in Kiosk Satellite.
 
-Ground Control only accepts kiosks running Kiosk Satellite. A kiosk that connects for the first time waits until you approve it on the panel's Kiosks page. Its page there also shows which Voice Match features it has on.
+Ground Control only accepts kiosks running Kiosk Satellite. A kiosk that connects for the first time waits until you approve it on the panel's Kiosks page. The Features tab of its page also shows which Voice Match features it has on.
 
 ## More
 

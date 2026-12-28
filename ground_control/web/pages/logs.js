@@ -1,8 +1,8 @@
 // Logs: what the service has been doing since it started, newest first,
 // with the report to attach to an issue.
 import { api } from "../api.js";
-import { shell } from "../app.js";
-import { h, icon, pageHead, toast, toggle } from "../ui.js";
+import { settingsHead } from "../areas.js";
+import { copy, download, h, icon, notice, plural, seg, tip, toast, toggle } from "../ui.js";
 
 const POLL_MS = 2000;
 const SHOWN = 1000;
@@ -66,7 +66,7 @@ export async function render() {
     const rows = shown();
     list.replaceChildren(...(rows.length ? rows.map(row)
       : [h("div", { class: "empty" }, state.q ? "No lines match." : "Nothing at this level yet.")]));
-    count.textContent = rows.length === SHOWN ? `Newest ${SHOWN} lines` : `${rows.length} line${rows.length === 1 ? "" : "s"}`;
+    count.textContent = rows.length === SHOWN ? `Newest ${SHOWN} lines` : plural(rows.length, "line");
   }
 
   // New lines every few seconds, while the page is open and visible.
@@ -90,51 +90,23 @@ export async function render() {
     if (!gone) timer = setTimeout(poll, POLL_MS);
   }
 
-  const seg = h("div", { class: "seg", role: "group", "aria-label": "Show" },
-    LEVELS.map(([k, label]) => h("button", {
-      class: k === state.level ? "on" : "",
-      onclick: (e) => {
-        state.level = k;
-        seg.querySelectorAll("button").forEach((b) => b.classList.remove("on"));
-        e.currentTarget.classList.add("on");
-        draw();
-      },
-    }, label)));
-  const search = h("input", { type: "search", placeholder: "Search the log", "aria-label": "Search the log" });
+  const levels = seg("Show", LEVELS, state.level, (k) => { state.level = k; draw(); });
+  const search = h("input", { type: "search", placeholder: "Search", "aria-label": "Search the log" });
   search.addEventListener("input", () => { state.q = search.value; draw(); });
 
   const detailed = toggle(first.detailed, "Detailed logs", async (on) => {
-    try {
-      await api("api/logs", { method: "PATCH", json: { detailed: on } });
-      toast(on ? "Detailed logs on until Ground Control restarts" : "Detailed logs off");
-      if (on && RANK[state.level] > RANK.DEBUG) seg.querySelector("button").click();
-    } catch (err) {
-      toast(`Not changed: ${err.message}`);
-    }
+    await api("api/logs", { method: "PATCH", json: { detailed: on } });
+    toast(on ? "Detailed logs on until Ground Control restarts" : "Detailed logs off");
+    if (on && RANK[state.level] > RANK.DEBUG) levels.querySelector("button").click();
   });
 
-  async function download() {
+  async function save() {
     try {
       const r = await api("api/logs/report");
       const name = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "")?.[1] || "ground-control-logs.txt";
-      const url = URL.createObjectURL(await r.blob());
-      const a = h("a", { href: url, download: name });
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      download(URL.createObjectURL(await r.blob()), name);
     } catch (err) {
       toast(`Couldn't download the logs: ${err.message}`);
-    }
-  }
-
-  async function copy() {
-    const text = shown().slice().reverse().map(asText).join("\n");
-    try {
-      await navigator.clipboard.writeText(text);
-      toast("Copied the lines shown");
-    } catch {
-      toast("Couldn't copy here. Use Download instead.");
     }
   }
 
@@ -142,19 +114,16 @@ export async function render() {
   timer = setTimeout(poll, POLL_MS);
 
   return {
+    title: "Logs",
     nodes: [
-      shell("logs"),
-      h("main", { class: "page" },
-        pageHead("Logs", h("div", { class: "pactions" },
-          h("button", { class: "ib", "aria-label": "Copy the lines shown", title: "Copy the lines shown", onclick: copy }, icon("copy")),
-          h("button", { class: "btn fill sm", onclick: download }, icon("download", 18), "Download"))),
-        h("p", { class: "note lognote" },
-          "When you report an issue, download the logs and attach them. They include the version, the speaker model and every kiosk but never a token. For a problem you can repeat, turn on Detailed logs first and then repeat it."),
-        h("div", { class: "filters" }, seg, h("label", { class: "search" }, icon("search", 20), search),
-          h("label", { class: "swlabel" }, detailed, "Detailed logs")),
-        h("div", { class: "card logcard" }, list,
-          h("div", { class: "tfoot" }, count,
-            h("span", { class: "sub" }, `Kept since Ground Control started on ${day(first.started)} at ${time(first.started)}`)))),
+      settingsHead("logs"),
+      notice({ icon: "info", tone: "info", title: "Reporting an issue?", text: "Download the logs and attach them.",
+        actions: h("button", { class: "btn fill", type: "button", onclick: save }, icon("download", 18), "Download") }),
+      h("div", { class: "filters" }, levels, h("label", { class: "search" }, icon("search", 20), search),
+        h("span", { class: "swlabel" }, detailed, "Detailed", tip("detailed logs", ["To report a problem you can repeat, turn this on and repeat it before you download the logs. It turns off when Ground Control restarts.",
+          "The download has the version, the speaker model and every kiosk but never a token."])),
+        h("button", { class: "ib", type: "button", "aria-label": "Copy the lines shown", title: "Copy the lines shown", onclick: () => copy(shown().slice().reverse().map(asText).join("\n")) }, icon("copy"))),
+      h("div", { class: "card logcard" }, list, h("div", { class: "tfoot" }, count, h("span", {}, `Since Ground Control started on ${day(first.started)} at ${time(first.started)}`))),
     ],
     cleanup: () => { gone = true; clearTimeout(timer); },
   };

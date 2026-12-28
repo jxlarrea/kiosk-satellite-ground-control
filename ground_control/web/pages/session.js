@@ -1,8 +1,8 @@
-import { api, audioBytes, audioUrl } from "../api.js";
-import { shell } from "../app.js";
+// One voice session: what was said, what was heard and what Ground Control made of it.
+import { api, audioBytes, audioUrl, fileUrl } from "../api.js";
 import { loudness } from "../loudness.js";
 import { analyze, draw } from "../spectrogram.js";
-import { answersLabel, ask, chip, clock, h, icon, inform, modeLabel, outcome, outcomeChip, secs, section, toast } from "../ui.js";
+import { answersLabel, ask, card, chip, clock, disc, download, firstOf, fold, h, icon, menu, modeLabel, outcome, outcomeChip, pageHead, plural, section, secs, tip, toast } from "../ui.js";
 import { renderVision } from "./vision_session.js";
 
 const BARS = 104;
@@ -22,7 +22,7 @@ function followWave(samples, total, released, color) {
     for (let j = i * per; j < Math.min(samples.length, (i + 1) * per); j++) peak = Math.max(peak, Math.abs(samples[j]));
     const t = ((i + 0.5) / BARS) * total;
     const sent = released.some(([a, b]) => t >= a && t < b);
-    bars.push(h("span", { style: { height: `${Math.max(3, Math.round((peak / 32768) * 72))}px`,
+    bars.push(h("span", { style: { height: `${Math.max(3, Math.round((peak / 32768) * 84))}px`,
       background: sent ? color : "var(--other)", opacity: sent ? 1 : 0.45 } }));
   }
   return bars;
@@ -42,7 +42,7 @@ function waveform(samples, total, events, color) {
     if (t < start) o = 0.55;
     if (cut !== undefined && t >= cut) c = "var(--other)";
     if (end !== undefined && t > end) o = 0.3;
-    bars.push(h("span", { style: { height: `${Math.max(3, Math.round((peak / 32768) * 72))}px`, background: c, opacity: o } }));
+    bars.push(h("span", { style: { height: `${Math.max(3, Math.round((peak / 32768) * 84))}px`, background: c, opacity: o } }));
   }
   return bars;
 }
@@ -56,48 +56,51 @@ const POINT = {
   word: "Still the user's voice",
 };
 
-function chart(record, total, color) {
-  const pts = (record.timeline || []).filter((p) => p.t !== undefined && p.score !== undefined && p.kind !== "face"
-    && (record.mode === "follow" || p.turn === 0 || p.turn === undefined)).map((p) => {
+/** Every voice check of the session against the two thresholds. */
+function scores(record, total, color) {
+  const all = (record.timeline || []).filter((p) => p.t !== undefined && p.score !== undefined && p.kind !== "face"
+    && (record.mode === "follow" || p.turn === 0 || p.turn === undefined));
+  const pts = all.map((p) => {
     const who = p.kind === "anchor" || p.kind === "identify";
     const label = p.kind === "identify" && p.isolated ? "Who is speaking, scored on the command after Isolation"
       : p.kind === "identify" && p.room ? "Who is speaking, scored on the turn and the room around it"
       : p.kind === "identify" && p.wake_word ? "Who is speaking, scored on the wake word and the command"
       : p.kind === "check" && p.low ? "Not the user's voice" : POINT[p.kind] || "Check";
-    const rawNote = p.raw_score !== undefined && p.raw_score !== p.score ? ` (raw ${p.raw_score})` : "";
-    return h("span", {
-      class: `pt ${who ? "who" : ""}`,
-      title: `${label} at ${p.t} s: ${p.score}${rawNote}`,
-      style: {
-        left: `${(p.t / total) * 100}%`, bottom: `${Math.max(0, Math.min(1, p.score)) * 100}%`,
-        background: p.kind === "check" && p.low ? "var(--error)" : who ? "var(--primary)" : color,
-      },
-    });
+    const raw = p.raw_score !== undefined && p.raw_score !== p.score ? ` (raw ${p.raw_score})` : "";
+    return h("span", { class: `pt ${who ? "who" : ""}`, title: `${label} at ${p.t} s: ${p.score}${raw}`, style: {
+      left: `${(p.t / total) * 100}%`, bottom: `${Math.max(0, Math.min(1, p.score)) * 100}%`,
+      background: p.kind === "check" && p.low ? "var(--error)" : who ? "var(--primary)" : color } });
   });
-  return h("div", { class: "chart", role: "img", "aria-label": "Voice score over time" },
-    h("span", { class: "yl", style: { bottom: "100%" } }, "1.0"),
-    h("span", { class: "yl", style: { bottom: "0%" } }, "0"),
-    h("div", { class: "thr", style: { bottom: `${record.threshold * 100}%` } }, h("span", { class: "thrlbl" }, `Recognized ${record.threshold}`)),
-    h("div", { class: "thr", style: { bottom: `${record.other_threshold * 100}%` } }, h("span", { class: "thrlbl" }, `Other voice ${record.other_threshold}`)),
-    pts);
+  const line = (v, label, under) => h("div", { class: "thr", style: { bottom: `${v * 100}%` } }, h("span", { class: `thrlbl ${under ? "under" : ""}` }, `${label} ${v}`));
+  const key = (cls, background, text) => h("span", {}, h("span", { class: `pt key ${cls}`, style: { background } }), text);
+  const shown = new Set(all.map((p) => (p.kind === "anchor" || p.kind === "identify" ? "who" : p.kind === "check" && p.low ? "low" : "same")));
+  return [
+    h("div", { class: "chart", role: "img", "aria-label": `${plural(all.length, "voice check")} over the session` },
+      line(record.threshold, "Recognized"), line(record.other_threshold, "Other voice", true), pts),
+    axis(total),
+    h("div", { class: "legend" }, shown.has("who") ? key("who", "var(--primary)", "Who is speaking") : null,
+      shown.has("same") ? key("", color, "Still the user's voice") : null, shown.has("low") ? key("", "var(--error)", "Not the user, left out") : null)];
 }
 
-function chartKey(record, color) {
-  const low = (record.timeline || []).some((p) => p.kind === "check" && p.low);
-  return h("div", { class: "chartkey" },
-    h("span", {}, h("span", { class: "pt who key", style: { background: "var(--primary)" } }), "Who is speaking, compared with the Recognized line"),
-    h("span", {}, h("span", { class: "pt key", style: { background: color } }), "Still the user's voice, compared with the Other voice line"),
-    low ? h("span", {}, h("span", { class: "pt key", style: { background: "var(--error)" } }), "Under the Other voice line: not the user and left out") : null);
+const axis = (total) => h("div", { class: "axis" }, h("span", {}, "0 s"), h("span", {}, secs(total / 2)), h("span", {}, secs(total)));
+
+/** The words that went both ways, as the kiosk reported them. */
+function conversation(record, person) {
+  const said = (record.signals || []).filter((s) => (s.name === "transcript" || s.name === "answer_text") && s.text).sort((a, b) => a.t - b.t);
+  if (!said.length) return null;
+  return h("div", { class: "card pad talk" }, said.map((s) => (s.name === "transcript"
+    ? h("div", { class: "say" }, disc(person, "sm"), h("p", {}, s.text))
+    : h("div", { class: "say them" }, h("span", { class: "disc sm unk", title: "The assistant" }, icon("mark", 19)), h("p", {}, s.text)))));
 }
 
 // What a kiosk can say about itself as a session starts (the record's `kiosk`), and how each is shown.
 const FACTS = {
-  device: ["Device", "The kind of device, as Kiosk Satellite reports it.", (v) => String(v)],
-  app_version: ["Kiosk Satellite", "The version the kiosk was running.", (v) => String(v)],
-  echo_cancellation: ["Echo cancellation", "What takes the kiosk's own sound out of the microphone.", (v) => ({ ks_aec: "KS-AEC", gtcrn: "GTCRN", aec3: "AEC3", auto: "Automatic", off: "Off" })[v] || String(v)],
-  noise_suppression: ["Noise suppression", "Whether noise is cleaned from the microphone's audio.", (v) => (v ? "On" : "Off")],
-  gain_db: ["Microphone gain", "The fixed gain on the microphone.", (v) => `${v} dB`],
-  talk_over: ["Talk over answers", "Whether speaking over an answer interrupts it.", (v) => (v ? "On" : "Off")],
+  device: ["Device", (v) => String(v)],
+  app_version: ["Kiosk Satellite", (v) => String(v)],
+  echo_cancellation: ["Echo cancellation", (v) => ({ ks_aec: "KS-AEC", gtcrn: "GTCRN", aec3: "AEC3", auto: "Automatic", off: "Off" })[v] || String(v)],
+  noise_suppression: ["Noise suppression", (v) => (v ? "On" : "Off")],
+  gain_db: ["Microphone gain", (v) => `${v} dB`],
+  talk_over: ["Talk over answers", (v) => (v ? "On" : "Off")],
 };
 // Why a kiosk closed a session (the record's `ended_by`).
 const ENDED = {
@@ -150,13 +153,6 @@ function signalSteps(record, total) {
   }
   if (record.ended_by) out.push(["The kiosk closed the session", ENDED[record.ended_by] || `Reason: ${spaced(record.ended_by)}.`, total]);
   return out;
-}
-
-function kioskRows(record) {
-  return Object.entries(record.kiosk || {}).map(([key, value]) => {
-    const [title, desc, show] = FACTS[key] || [spaced(key)[0].toUpperCase() + spaced(key).slice(1), "Reported by the kiosk.", (v) => String(v)];
-    return h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rt" }, title), h("div", { class: "rd" }, desc)), h("span", { class: "t" }, show(value)));
-  });
 }
 
 function steps(record) {
@@ -222,9 +218,7 @@ function steps(record) {
         : `Speech was already at ${num(p.from_db)} dBFS${p.peak_db !== undefined ? ` (peak ${num(p.peak_db)} dBFS)` : ""}, so no boost was needed.`, p.t]);
     }
   }
-  return out.sort((a, b) => a[2] - b[2]).map(([title, desc, t]) => h("div", { class: "row" },
-    h("div", { class: "grow" }, h("div", { class: "rt" }, title), h("div", { class: "rd" }, desc)),
-    h("span", { class: "t" }, `${Number(t).toFixed(2)} s`)));
+  return out.sort((a, b) => a[2] - b[2]);
 }
 
 /** What the Wake Word Aligner found at the start of the stream and what was done with it. */
@@ -238,16 +232,18 @@ function wakeWordStep(p, word) {
   return [title, `The first ${Number(p.t).toFixed(2)} s was still ${name} and was left out. Finding it took ${p.ms} ms. ${how}`, p.t];
 }
 
-function player(path, title, desc, length) {
+/** A recording to play. ``info`` is what its spectrogram needs. */
+function player(path, title, length, note = null) {
   const audio = new Audio();
-  const btn = h("button", { class: "play", "aria-label": `Play ${title.toLowerCase()}` }, icon("play", 20));
-  // The spectrogram under the row, filled in once the audio is here, with
-  // a line that follows playback.
-  const canvas = h("canvas", { role: "img", "aria-label": `Spectrogram of ${title.toLowerCase()}` });
+  const btn = h("button", { class: "play", type: "button", "aria-label": `Play ${title.toLowerCase()}` }, icon("play", 20));
   const head = h("div", { class: "ph" });
-  const spec = h("div", { class: "spec", hidden: true }, canvas, head);
-  const lv = h("div", { class: "lv", hidden: true });
-  const info = { path, title, canvas, spec, lv, at: null };
+  const canvas = h("canvas", { role: "img", "aria-label": `Spectrogram of ${title.toLowerCase()}` });
+  const info = { path, title, audio, canvas, spec: h("div", { class: "spec" }, canvas, head), at: null };
+  const show = (on) => {
+    btn.replaceChildren(icon(on ? "pause" : "play", 20));
+    btn.setAttribute("aria-label", `${on ? "Pause" : "Play"} ${title.toLowerCase()}`);
+  };
+  // A line on the spectrogram follows playback.
   const follow = () => {
     if (audio.duration) head.style.left = `${(info.at ? info.at(audio.currentTime) : audio.currentTime / audio.duration) * 100}%`;
     if (!audio.paused) requestAnimationFrame(follow);
@@ -257,15 +253,15 @@ function player(path, title, desc, length) {
       try {
         // The spectrogram's copy when it is here, else a download.
         audio.src = info.buf ? URL.createObjectURL(new Blob([info.buf], { type: "audio/wav" })) : await audioUrl(path);
-      } catch { toast("That audio wasn't kept."); return; }
+      } catch { toast("That audio wasn't kept"); return; }
     }
-    if (audio.paused) { audio.play(); btn.replaceChildren(icon("pause", 20)); spec.classList.add("on"); requestAnimationFrame(follow); }
-    else { audio.pause(); btn.replaceChildren(icon("play", 20)); }
+    if (audio.paused) { audio.play().catch(() => show(false)); show(true); info.spec.classList.add("on"); requestAnimationFrame(follow); }
+    else { audio.pause(); show(false); }
   });
-  audio.addEventListener("ended", () => { btn.replaceChildren(icon("play", 20)); spec.classList.remove("on"); });
-  return [h("div", { class: "row" }, btn,
-    h("div", { class: "grow" }, h("div", { class: "rt" }, title), h("div", { class: "rd" }, desc)),
-    h("span", { class: "t" }, length), spec, lv), audio, info];
+  audio.addEventListener("ended", () => { show(false); info.spec.classList.remove("on"); });
+  info.row = h("div", { class: "row nowrap" }, btn, h("div", { class: "grow" }, h("div", { class: "rt" }, title), note ? h("div", { class: "rd" }, note) : null),
+    h("span", { class: "val" }, length));
+  return info;
 }
 
 // Keep the original stream for playback. Exclude the inserted silence only
@@ -320,14 +316,13 @@ function heardAt(t, released, lead = 0) {
   return released.length ? released[released.length - 1][1] : 0;
 }
 
-// The level tiles under a spectrogram: what each is, how far its meter goes
-// from the bottom of the scale to its top and what it means.
-const TILES = [
-  ["over", "Speech over noise", "dB", 0, 60, "How far the speech stood over the noise floor: Speech minus Noise floor. The higher it is, the clearer the voice was over the room."],
-  ["peak", "Peak", "dBFS", -90, 0, "The loudest single sample. At 0 dBFS the audio clipped: it was louder than the microphone or the kiosk's audio processing can record, which distorts it."],
-  ["speech", "Speech", "dBFS", -90, 0, "How loud the voice was: the average of the 10 loudest 20 ms stretches."],
-  ["average", "Average", "dBFS", -90, 0, "The level across the whole recording, speech and pauses together. Silence put in for what was left out doesn't count."],
-  ["floor", "Noise floor", "dBFS", -90, 0, "How loud it was between words: the room, a TV, a fan. It's the level 20% of the way up from the quietest 20 ms stretches."],
+// The levels under the spectrograms and what each means.
+const LEVELS = [
+  ["over", "Speech over noise", "dB", "How far the speech stood over the noise floor. The higher it is, the clearer the voice was over the room."],
+  ["peak", "Peak", "dBFS", "The loudest single sample. At 0 dBFS the audio clipped, which distorts it."],
+  ["speech", "Speech", "dBFS", "How loud the voice was: the average of the 10 loudest 20 ms stretches."],
+  ["average", "Average", "dBFS", "The level across the whole recording, speech and pauses together. Silence put in for what was left out doesn't count."],
+  ["floor", "Noise floor", "dBFS", "How loud it was between words: the room, a TV, a fan. It's the level 20% of the way up from the quietest 20 ms stretches."],
 ];
 
 // One decimal, with a real minus sign and no minus on a zero.
@@ -336,53 +331,26 @@ function num(v) {
   return r < 0 ? `\u2212${(-r).toFixed(1)}` : r.toFixed(1);
 }
 
-const shown = (key, v) => (key === "over" && Math.round(v * 10) > 0 ? `+${num(v)}` : num(v));
-
-/** Every level of one recording, with what each means. */
-function levelsDialog(title, l) {
-  inform({
-    title: `${title} levels`,
-    content: h("div", { class: "lvd" },
-      TILES.map(([key, label, unit, , , about]) => h("div", { class: `lvdr ${key === "over" ? "key" : ""}` },
-        h("div", { class: "lvdh" },
-          h("span", { class: "lvdk" }, key === "peak" && l.clipped ? "Peak, clipped" : label),
-          h("span", { class: `lvdv ${key === "peak" && l.clipped ? "warn" : ""}` }, shown(key, l[key]), h("small", {}, unit))),
-        h("p", { class: "lvdx" }, about))),
-      h("p", { class: "lvdn" }, "dBFS counts down from 0, the loudest a recording can be: \u221220 dBFS is quieter than \u221210 dBFS.")),
-  });
-}
-
-function levelTiles(title, l) {
-  const open = () => levelsDialog(title, l);
-  return TILES.map(([key, label, unit, lo, hi]) => {
-    const v = l[key];
-    const warn = key === "peak" && l.clipped;
-    return h("button", { class: `lvc ${key === "over" ? "key" : ""} ${warn ? "warn" : ""}`, onclick: open,
-      "aria-label": `${label}: ${shown(key, v)} ${unit}. Show all the levels` },
-      h("span", { class: "lvk" }, warn ? "Peak, clipped" : label),
-      h("span", { class: "lvv" }, shown(key, v), h("small", {}, unit)),
-      h("span", { class: "lvm" }, h("i", { style: { width: `${Math.max(0, Math.min(1, (v - lo) / (hi - lo))) * 100}%` } })));
-  });
-}
-
-/** Each row's spectrogram, all against the loudest sound the kiosk heard, so
- * what was left out or removed shows up dark. */
-async function spectrograms(rows, raw) {
-  const levels = await Promise.all(rows.map((r) => (r.path.endsWith("/audio/raw") && raw ? raw : audioBytes(r.path))
-    .then((buf) => {
-      r.buf = buf;
-      // The levels of the audio itself, not of the silence it's placed in.
-      const l = loudness(pcm(buf));
-      if (l) { r.lv.replaceChildren(...levelTiles(r.title, l)); r.lv.hidden = false; }
-      return analyze(r.place ? r.place(pcm(buf)) : pcm(buf));
-    }).catch(() => null)));
-  const heard = levels[rows.findIndex((r) => r.path.endsWith("/audio/raw"))];
-  const top = Math.max(heard ? heard.max : -Infinity, ...levels.filter(Boolean).map((l) => l.max));
-  rows.forEach((r, i) => {
-    if (!levels[i] || !Number.isFinite(top)) return;
-    draw(r.canvas, levels[i], top);
-    r.spec.hidden = false;
-  });
+/** Each recording's spectrogram, all against the loudest sound the kiosk heard, so
+ * what was left out or removed shows up dark, and their levels side by side. */
+async function analysis(rows, raw) {
+  const got = await Promise.all(rows.map((r) => (r.path.endsWith("/audio/raw") && raw ? raw : audioBytes(r.path)).then((buf) => {
+    r.buf = buf;
+    // The levels of the audio itself, not of the silence it's placed in.
+    return { r, l: loudness(pcm(buf)), a: analyze(r.place ? r.place(pcm(buf)) : pcm(buf)) };
+  }).catch(() => null)));
+  const kept = got.filter(Boolean);
+  const top = Math.max(-Infinity, ...kept.map((x) => x.a.max));
+  if (!kept.length || !Number.isFinite(top)) return h("div", { class: "empty" }, "That audio wasn't kept.");
+  for (const { r, a } of kept) draw(r.canvas, a, top);
+  const cols = kept.filter((x) => x.l);
+  const cell = (key, unit, l) => h("td", { class: key === "peak" && l.clipped ? "bad" : "" },
+    `${key === "over" && Math.round(l.over * 10) > 0 ? "+" : ""}${num(l[key])} ${unit}`, key === "peak" && l.clipped ? ", clipped" : null);
+  return h("div", {}, h("div", { class: "specs" }, kept.map(({ r }) => h("div", {}, h("div", { class: "specl" }, r.title), r.spec))),
+    cols.length ? h("table", { class: "mini" },
+      h("thead", {}, h("tr", {}, h("th", { scope: "col" }, tip("the levels", [...LEVELS.map(([, label, , about]) => `${label}: ${about}`),
+        "dBFS counts down from 0, the loudest a recording can be."])), cols.map(({ r }) => h("th", { scope: "col" }, r.short)))),
+      h("tbody", {}, LEVELS.map(([key, label, unit]) => h("tr", {}, h("td", {}, label), cols.map(({ l }) => cell(key, unit, l)))))) : null);
 }
 
 // How a turn started, when it wasn't a wake word.
@@ -395,158 +363,169 @@ const STARTED = {
 
 const ENGINES = { vswakeword: "vsWakeWord", microwakeword: "microWakeWord", openwakeword: "openWakeWord", pryon: "Amazon" };
 
-/** What the kiosk said about how the session started: the wake word and what
- * heard it, the assistant and Talk right after the wake word. */
-function wakeChips(wake) {
-  if (!wake) return [];
-  const engine = wake.wake_word_engine ? ENGINES[wake.wake_word_engine.toLowerCase()] || wake.wake_word_engine : "";
-  const word = wake.wake_word ? chip(`Wake word: ${wake.wake_word}${engine ? `, ${engine}` : ""}`, "big") : null;
-  if (word && wake.wake_word_model) word.title = `Wake word model: ${wake.wake_word_model}`;
-  return [
-    word,
-    wake.assistant ? chip(wake.assistant === "realtime" ? "Realtime assistant" : "Assist pipeline", "big") : null,
-    STARTED[wake.interaction] ? chip(STARTED[wake.interaction], "big") : null,
-    wake.seamless ? chip("Talk right after the wake word", "big") : null,
-  ];
+/** The session's setup and numbers, a line each. */
+function details(record, people) {
+  const stats = record.stats || {}, wake = record.wake || {};
+  const engine = wake.wake_word_engine ? ENGINES[wake.wake_word_engine.toLowerCase()] || wake.wake_word_engine : null;
+  const lines = [
+    ["Result", outcome(stats)],
+    ["Wake word", [wake.wake_word, engine].filter(Boolean).join(", "), wake.wake_word_model],
+    ["Assistant", wake.assistant ? (wake.assistant === "realtime" ? "Realtime" : "Assist pipeline") : null],
+    ["Started by", STARTED[wake.interaction]],
+    ["Talk right after the wake word", wake.seamless ? "On" : null],
+    ["Answers", answersLabel(record, people)],
+    ["Mode", modeLabel(record.mode)],
+    ["Speaker model", record.model === "light" ? "Light" : "Accurate"],
+    ...Object.entries(record.kiosk || {}).map(([key, value]) => {
+      const [title, show] = FACTS[key] || [spaced(key)[0].toUpperCase() + spaced(key).slice(1), (v) => String(v)];
+      return [title, show(value)];
+    }),
+    ["Voice checks", `${stats.checks ?? 0}, ${stats.cpu_ms ?? 0} ms of CPU`],
+    ["Isolation", stats.isolated_ms !== undefined ? `${stats.isolated_ms} ms` : null],
+  ].filter(([, v]) => v);
+  return h("div", { class: "card" }, h("dl", { class: "facts" }, lines.map(([k, v, more]) => h("div", {}, h("dt", {}, k),
+    h("dd", { title: more ? `Wake word model: ${more}` : null }, v)))));
 }
 
+/** When a session started: "Today at 9:41 AM" or its date. */
+export function startedAt(t) {
+  return new Date(t * 1000).toDateString() === new Date().toDateString() ? `Today at ${clock(t)}` : clock(t);
+}
+
+/** The steps of a session, each opening to its details. */
+export const stepList = (items) => (items.length ? card(firstOf(items.map(([title, text, t]) => fold(title, h("p", {}, text),
+  { before: h("span", { class: "t" }, `${Number(t).toFixed(2)} s`), cls: "step" })), 7, "steps")) : card(h("div", { class: "empty" }, "Nothing to show.")));
+
+/** Everything about a session in one zip, for an issue report. */
+export const downloadButton = (id) => h("button", { class: "ib", type: "button", "aria-label": "Download the session", title: "Download the session", onclick: async () => {
+  try { download(await fileUrl(`api/sessions/${id}/download`), `ground-control-session-${id}.zip`); }
+  catch (err) { toast(`Couldn't download the session: ${err.message}`); }
+} }, icon("download"));
+
+export const deleteItem = (id, text) => ({ label: "Delete session", icon: "trash", danger: true, onclick: async () => {
+  if (!await ask({ title: "Delete this session?", text, ok: "Delete", danger: true })) return;
+  try {
+    await api(`api/sessions/${id}`, { method: "DELETE" });
+    location.hash = "#/sessions";
+  } catch (err) { toast(err.message); }
+} });
+
 export async function render({ id }) {
-  const [record, { people }] = await Promise.all([api(`api/sessions/${id}`), api("api/people")]);
-  if (record.kind === "vision") return renderVision(record);
+  let record, people;
+  try { [record, { people }] = await Promise.all([api(`api/sessions/${encodeURIComponent(id)}`), api("api/people")]); }
+  catch (err) {
+    if (err.status !== 404) throw err;
+    return { title: "Sessions", nodes: [pageHead("Session", { back: "#/sessions" }), card(h("div", { class: "empty" }, "This session isn't here anymore."))] };
+  }
+  const parts = { startedAt, stepList, downloadButton, deleteItem };
+  if (record.kind === "vision") return renderVision(record, people, parts);
   const stats = record.stats || {};
   const speaker = stats.speaker || {};
-  const person = people.find((p) => p.id === speaker.id);
-  const color = person?.color || "var(--primary)";
+  const person = people.find((p) => p.id === speaker.id) || (speaker.name ? speaker : null);
+  const color = person?.color || "var(--fill)";
   const total = stats.audio_s || 1;
   const where = record.device_name || record.device_id || "Unknown kiosk";
   const end = (record.events || []).find((e) => e.type === "end_of_speech");
   const sent = end && end.reason !== "silence" ? end.t : total;
-
-  const wave = h("div", { class: "wave", role: "img", "aria-label": "Waveform of the session" });
-  let audios = [];
   const follow = record.mode === "follow";
+  const at = (t) => `${(t / total) * 100}%`;
+
+  // ── Timeline ────────────────────────────────────────────────────────────
+  const wave = h("div", { class: "wave", role: "img", "aria-label": "Waveform of the session" });
   const raw = record.has_audio ? audioBytes(`api/sessions/${id}/audio/raw`) : null;
-  if (raw) {
-    raw.then((buf) => wave.replaceChildren(...(follow
-      ? followWave(pcm(buf), total, record.released || [], color)
-      : waveform(pcm(buf), total, record.events || [], color)))).catch(() => {});
-  }
+  raw?.then((buf) => wave.replaceChildren(...(follow ? followWave(pcm(buf), total, record.released || [], color)
+    : waveform(pcm(buf), total, record.events || [], color)))).catch(() => wave.closest(".wavebox")?.remove());
   const spoke = answers(record, total);
-  const facts = kioskRows(record);
-  const marker = end && !follow ? h("div", { class: "mk", style: { left: `${(sent / total) * 100}%` } }, h("span", { class: "mklbl" }, `Stopped, ${secs(sent)}`)) : null;
+  const marks = [...(end && !follow ? [[sent, `Stopped, ${secs(sent)}`]] : []), ...(record.followups || []).map((t) => [t, "Follow-up"])];
+  const swatch = (background, text, opacity = 1) => h("span", {}, h("i", { class: "swb", style: { background, opacity } }), text);
+  const legend = h("div", { class: "legend" }, follow
+    ? [swatch(color, "Sent to the assistant"), swatch("var(--other)", "Left out", 0.45), spoke.length ? swatch("var(--outline)", "The assistant talking", 0.5) : null]
+    : [swatch(color, "Before speech", 0.55), swatch(color, speaker.name || "Speaker"), swatch("var(--other)", "Other voice, left out"), swatch("var(--other)", "After the end", 0.3)]);
+  const timeline = h("div", { class: "card tl" }, legend,
+    record.has_audio ? h("div", { class: `wavebox ${marks.length ? "marked" : ""}` },
+      spoke.map(([a, b]) => h("div", { class: "ans", style: { left: at(a), width: at(b - a) } })), wave,
+      marks.map(([t, text]) => h("div", { class: "mk", style: { left: at(t) } },
+        h("span", { class: "mklbl", style: t / total > 0.8 ? { left: "auto", right: "0", paddingRight: "6px" } : null }, text)))) : null,
+    follow ? h("div", { class: "sent", "aria-hidden": "true" }, (record.released || []).map(([a, b]) => h("i", { style: { left: at(a), width: at(b - a), background: color } }))) : null,
+    axis(total), fold("Voice scores", h("div", {}, scores(record, total, color))));
 
-  const who = h("select", { class: "fld", "aria-label": "Person" }, people.map((p) => h("option", { value: p.id, selected: p.id === speaker.id }, p.name)));
-  const add = async () => {
-    try {
-      const r = await api(`api/sessions/${id}/enroll`, { method: "POST", json: { person_id: who.value } });
-      toast(`Added ${r.added_s} s of speech to ${r.name}`);
-    } catch (err) { toast(err.message); }
-  };
-  const remove = async () => {
-    if (!await ask({ title: "Delete this session?", text: "Its audio is deleted too.", ok: "Delete", danger: true })) return;
-    await api(`api/sessions/${id}`, { method: "DELETE" });
-    location.hash = "#/sessions";
-  };
-  // Everything about this session in one zip, for an issue report.
-  const download = async () => {
-    try {
-      const a = h("a", { href: await audioUrl(`api/sessions/${id}/download`), download: `ground-control-session-${id}.zip` });
-      a.click();
-    } catch (err) { toast(`Couldn't download the session: ${err.message}`); }
-  };
-
-  let audioSection = [h("div", { class: "empty" }, "Audio keeping was off for this session.")];
-  let specs = [];
-  if (record.has_audio) {
-    const [rawRow, rawAudio, rawSpec] = player(`api/sessions/${id}/audio/raw`, "As heard", "As heard by the kiosk's microphone.", secs(total));
-    const padding = record.sent_padding || [];
-    const duration = record.sent_samples != null ? record.sent_samples / 16000
-      : (stats.released_s ?? 0) + (record.lead_in_s || 0);
-    const tail = record.tail_s ? ` The ${record.tail_s} s of silence after the command is missing from this older recording.` : "";
-    const leadInfo = record.lead_in_s ? ` Added ${record.lead_in_s} s of silence before speech because the command started right after the wake word.` : "";
-    const description = record.sent_samples != null
-      ? "Audio sent to the kiosk for the assistant, including silence added to keep the stream open or finish a command."
-      : "Audio kept after Trimming and any Isolation." + tail;
-    const [cleanRow, cleanAudio, cleanSpec] = follow
-      ? player(`api/sessions/${id}/audio/clean`, "Sent to the assistant", description + leadInfo, secs(duration))
-      : player(`api/sessions/${id}/audio/clean`, record.mode === "gated" ? "Sent to the assistant" : "Cleaned",
-        "Other voices replaced with silence.", secs(sent));
-    audioSection = [rawRow, cleanRow];
-    audios = [rawAudio, cleanAudio];
-    // In follow mode, the sent audio lines up with what was heard.
-    if (follow) {
-      cleanSpec.place = (samples) => {
-        const lead = record.lead_in_s || 0;
-        const speech = withoutPadding(samples, padding);
-        const out = placed(speech, record.released || [], total, lead);
-        if (out === speech) return samples;
-        cleanSpec.at = (t) => heardAt(speechTime(t, padding), record.released, lead) / total;
-        return out;
-      };
-    }
-    specs = [rawSpec, cleanSpec];
-  }
+  // ── Audio ───────────────────────────────────────────────────────────────
+  const audios = [];
+  const about = [];
   if (record.wake_s) {
     // Kept apart from the rest: the kiosk heard it before the session began.
     // With the command's start taken from this recording, it plays up to where the wake word ended.
     const wakeEnd = (record.timeline || []).find((p) => p.kind === "wake_word" && p.clip_end_s)?.clip_end_s;
-    const [wakeRow, wakeAudio, wakeSpec] = player(`api/sessions/${id}/audio/wake`, "Wake word",
-      `The wake word as the kiosk recorded it. Whoever says it is the user for this command. It's also the first sample of their voice.${wakeEnd ? " The recording went on into the command. That part is in the audio below." : ""}`, secs(wakeEnd || record.wake_s));
-    audioSection = [wakeRow, ...(record.has_audio ? audioSection : [])];
-    audios = [wakeAudio, ...audios];
-    specs = [wakeSpec, ...specs];
+    audios.push(Object.assign(player(`api/sessions/${id}/audio/wake`, "Wake word", secs(wakeEnd || record.wake_s)), { short: "Wake word" }));
+    about.push(`Wake word: the wake word as the kiosk recorded it. Whoever says it is the user for this command.${wakeEnd ? " The recording went on into the command. That part is in the other recordings." : ""}`);
   }
-  spectrograms(specs, raw?.catch(() => null));
+  if (record.has_audio) {
+    audios.push(Object.assign(player(`api/sessions/${id}/audio/raw`, "As heard", secs(total)), { short: "Heard" }));
+    about.push("As heard: what the kiosk's microphone recorded.");
+    const padding = record.sent_padding || [];
+    const lead = record.lead_in_s || 0;
+    const exact = record.sent_samples != null;
+    const cleaned = !follow && record.mode !== "gated";
+    const length = !follow ? sent : exact ? record.sent_samples / 16000 : (stats.released_s ?? 0) + lead;
+    const clean = Object.assign(player(`api/sessions/${id}/audio/clean`, cleaned ? "Cleaned" : "Sent to the assistant", secs(length),
+      follow && !exact && record.tail_s ? `Without the ${record.tail_s} s of silence after the command` : null), { short: cleaned ? "Cleaned" : "Sent" });
+    audios.push(clean);
+    about.push(cleaned || !follow ? `${clean.title}: the same audio with other voices replaced with silence.`
+      : exact ? "Sent to the assistant: what is left after Trimming and any Isolation, with the silence that keeps the stream open or finishes a command."
+        : "Sent to the assistant: what is left after Trimming and any Isolation.");
+    if (lead) about.push(`The command started right after the wake word, so ${lead} s of silence was added before it.`);
+    // In follow mode, the sent audio lines up with what was heard.
+    if (follow) {
+      clean.place = (samples) => {
+        const speech = withoutPadding(samples, padding);
+        const out = placed(speech, record.released || [], total, lead);
+        if (out === speech) return samples;
+        clean.at = (t) => heardAt(speechTime(t, padding), record.released, lead) / total;
+        return out;
+      };
+    }
+  }
+  const closer = h("div", {}, h("div", { class: "empty" }, "Reading the audio"));
+  const deep = audios.length ? fold("Spectrogram and levels", closer) : null;
+  // Only once it is opened: it downloads every recording.
+  deep?.addEventListener("toggle", async () => {
+    if (!deep.open || deep.dataset.asked) return;
+    deep.dataset.asked = "1";
+    closer.replaceChildren(await analysis(audios, raw?.catch(() => audioBytes(`api/sessions/${id}/audio/raw`))));
+  });
 
+  // ── Use this voice ──────────────────────────────────────────────────────
+  const addTo = async (personId) => {
+    try {
+      const r = await api(`api/sessions/${id}/enroll`, { method: "POST", json: { person_id: personId } });
+      toast(`Added ${r.added_s} s of speech to ${r.name}`);
+    } catch (err) { toast(err.message); }
+  };
+  const known = people.find((p) => p.id === speaker.id);
+  const others = people.filter((p) => p !== known);
+  const addOther = async () => {
+    const to = await ask({ title: "Add to a person's voice", text: follow ? "Only the user's speech is added, without the voices that were left out." : "Only the speech before another voice is added.",
+      field: { label: "Person", options: others.map((p) => [p.id, p.name]) }, ok: "Add" });
+    if (to) addTo(to);
+  };
+  const unknown = speaker.by === "answer" ? "Short answer" : "Unknown voice";
+  const score = speaker.score ? `, ${speaker.score}` : "";
   return {
+    title: `${speaker.name || unknown} on ${where}`,
     nodes: [
-      shell("sessions", {
-        back: "#/sessions", title: `${where}, ${clock(record.started)}`,
-        actions: [
-          h("button", { class: "ib", "aria-label": "Download the session", title: "Download the session: its audio, details and log", onclick: download }, icon("download")),
-          h("button", { class: "ib", "aria-label": "Delete session", onclick: remove }, icon("trash")),
-        ],
-      }),
-      h("main", { class: "page" },
-        h("div", { class: "chips" },
-          speaker.name ? chip(speaker.score != null ? `${speaker.name}, ${speaker.score}` : speaker.name, "big", h("span", { class: "dot", style: { background: color, width: "10px", height: "10px" } }))
-            : chip(`${speaker.by === "answer" ? "Short answer" : "Unknown voice"}${speaker.score ? `, ${speaker.score}` : ""}`, "big"),
-          outcomeChip(stats),
-          chip(`${modeLabel(record.mode)} mode`, "big"),
-          chip(`Answers: ${answersLabel(record, people)}`, "big"),
-          chip(`${record.model === "light" ? "Light" : "Accurate"} model`, "big"),
-          wakeChips(record.wake)),
-        section("Timeline"),
-        h("div", { class: "card tl" },
-          follow
-            ? h("div", { class: "legend" },
-              h("span", {}, h("i", { class: "swb", style: { background: color } }), `${speaker.name ? `${speaker.name}'s` : "The user's"} speech sent to the assistant`),
-              h("span", {}, h("i", { class: "swb", style: { background: "var(--other)", opacity: 0.45 } }), "Left out"),
-              spoke.length ? h("span", {}, h("i", { class: "swb", style: { background: "var(--outline)", opacity: 0.5 } }), "The assistant talking") : null)
-            : h("div", { class: "legend" },
-              h("span", {}, h("i", { class: "swb", style: { background: color, opacity: 0.55 } }), "Before speech"),
-              h("span", {}, h("i", { class: "swb", style: { background: color } }), speaker.name || "Speaker"),
-              h("span", {}, h("i", { class: "swb", style: { background: "var(--other)" } }), "Other voice, left out"),
-              h("span", {}, h("i", { class: "swb", style: { background: "var(--other)", opacity: 0.3 } }), "After the end")),
-          h("div", { style: { position: "relative", marginLeft: "30px" } },
-            spoke.map(([a, b]) => h("div", { class: "ans", style: { left: `${(a / total) * 100}%`, width: `${((b - a) / total) * 100}%` } })),
-            wave, marker,
-            (record.followups || []).map((t) => h("div", { class: "mk", style: { left: `${(t / total) * 100}%` } },
-              h("span", { class: "mklbl" }, "Follow-up")))),
-          chart(record, total, color),
-          h("div", { class: "axis" }, h("span", {}, "0 s"), h("span", {}, secs(total / 2)), h("span", {}, secs(total))),
-          chartKey(record, color)),
-        h("div", { class: "cols" },
-          h("section", {}, section("Steps"), h("div", { class: "card" }, steps(record),
-            h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "rt" }, "Result"), h("div", { class: "rd" }, `${outcome(stats)}. ${stats.checks ?? 0} checks used ${stats.cpu_ms ?? 0} ms of CPU.${stats.isolated_ms !== undefined ? ` Isolation: ${stats.isolated_ms} ms.` : ""}`)))),
-            section("Use this voice"),
-            h("div", { class: "card" },
-              h("div", { class: "row" },
-                h("div", { class: "grow" }, h("div", { class: "rt" }, "Add to a person"), h("div", { class: "rd" }, follow ? "Only the user's speech is added. The voices that were left out are not." : "Only the speech before another voice is added.")),
-                who, h("button", { class: "btn out", onclick: add, disabled: !record.has_audio || !people.length }, "Add")))),
-          h("section", {}, section("Audio"), h("div", { class: "card" }, audioSection),
-            facts.length ? [section("Kiosk"), h("div", { class: "card" }, facts)] : null))),
+      pageHead(`${speaker.name || unknown} on ${where}`, { back: "#/sessions", sub: `${startedAt(record.started)}, ${secs(total)}`, actions: [downloadButton(id), menu([
+        record.has_audio && known ? { label: `Add to ${known.name}'s voice`, icon: "mic", onclick: () => addTo(known.id) } : null,
+        record.has_audio && others.length ? { label: known ? "Add to someone else" : "Add to a person's voice", icon: "person", onclick: addOther } : null,
+        deleteItem(id, "Its audio is deleted too.")])] }),
+      conversation(record, person),
+      h("div", { class: "chips" }, speaker.name ? chip(`${speaker.name} recognized${score}`, "c-ok", icon("check", 15)) : chip(`${unknown}${score}`, "c-off"), outcomeChip(stats)),
+      section("Timeline", timeline),
+      h("div", { class: "cols" },
+        section("What happened", stepList(steps(record))),
+        h("div", { class: "stack" },
+          section("Audio", card(audios.length ? audios.map((a) => a.row) : h("div", { class: "empty" }, "No audio was kept for this session."), deep), { help: about.length ? about : null }),
+          section("Details", details(record, people)))),
     ],
-    cleanup: () => audios.forEach((a) => { a.pause(); if (a.src) URL.revokeObjectURL(a.src); }),
+    cleanup: () => audios.forEach(({ audio }) => { audio.pause(); if (audio.src) URL.revokeObjectURL(audio.src); }),
   };
 }

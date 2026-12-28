@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import json
 import time
 
 import numpy as np
 
 from ground_control.audio import read_wav
-from ground_control.sessions import SessionStore
+from ground_control.sessions import LISTINGS, SessionStore
 
 
 def test_save_list_get_and_audio(tmp_path):
@@ -213,3 +214,56 @@ def test_continuation_state_carries_voice_embeddings_across_follow_ups(tmp_path)
     store.append(sid, {"mode": "follow", "stats": {}}, raw=raw, voice_state=(u2, o2))
     _, _, got_u2, got_o2 = store.continuation_state(sid)
     assert np.array_equal(got_u2, u2) and len(got_o2) == 2
+
+
+def _said(*texts: str, **more) -> dict:
+    return {"mode": "follow", "device_id": "k1", "device_name": "Kitchen", "stats": {},
+            "signals": [{"t": 1.0, "name": "response_start"}, *({"t": 2.0, "name": "transcript", "text": t} for t in texts)],
+            **more}
+
+
+def test_the_list_shows_what_was_said_first(tmp_path):
+    store = SessionStore(tmp_path)
+    store.save({"device_id": "k1", "stats": {}})
+    store.save(_said("Turn off the lights", "And the fan"))
+    store.save(_said("x" * 900))
+    assert [s["heard"] for s in store.list()] == ["x" * 200, "Turn off the lights", None]
+
+
+def test_search_finds_what_was_said_and_seen(tmp_path):
+    store = SessionStore(tmp_path)
+    said = store.save(_said("Turn off the lights"))
+    seen = store.save({"kind": "vision", "device_id": "k1", "device_name": "Hall", "summary": ["Screensaver dismissed"], "stats": {}})
+    assert [s["id"] for s in store.list(q="the lights")] == [said] and store.count(q="the lights") == 1
+    assert [s["id"] for s in store.list(q="dismissed")] == [seen]
+    assert [s["id"] for s in store.list(q="kitchen")] == [said] and store.list(q="nothing like it") == []
+
+
+def test_the_list_says_who_a_camera_recognized(tmp_path):
+    """A database from the version before it says so too, once opened."""
+    store = SessionStore(tmp_path)
+    ana = [{"id": "p1", "name": "Ana"}]
+    seen = store.save({"kind": "vision", "device_id": "k1", "summary": ["Ana recognized"], "people": ana, "stats": {}})
+    nobody = store.save({"kind": "vision", "device_id": "k1", "summary": ["Face turned away"], "stats": {}})
+    assert {s["id"]: s["people"] for s in store.list()} == {seen: ana, nobody: []}
+    old = {k: v for k, v in store.list(q="Ana")[0].items() if k != "people"}
+    store._db.execute("UPDATE sessions SET listing = ? WHERE id = ?", (json.dumps(old), seen))
+    store._db.execute("PRAGMA user_version = 1")
+    store.close()
+    assert next(s for s in SessionStore(tmp_path).list() if s["id"] == seen)["people"] == ana
+
+
+def test_sessions_of_an_earlier_version_get_what_was_said_once(tmp_path):
+    store = SessionStore(tmp_path)
+    said = store.save(_said("Turn off the lights"))
+    other = store.save({"device_id": "k1", "stats": {}})
+    old = {k: v for k, v in store.list(q="kitchen")[0].items() if k != "heard"}
+    store._db.execute("UPDATE sessions SET listing = ? WHERE id = ?", (json.dumps(old), said))
+    store._db.execute("PRAGMA user_version = 0")
+    before = store.saved_at(said)
+    store.close()
+
+    store = SessionStore(tmp_path)
+    assert {s["id"]: s.get("heard") for s in store.list()} == {said: "Turn off the lights", other: None}
+    assert store.saved_at(said) == before
+    assert store._db.execute("PRAGMA user_version").fetchone()[0] == LISTINGS
