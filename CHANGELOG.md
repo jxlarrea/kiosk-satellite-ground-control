@@ -2,7 +2,7 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
-## Unreleased
+## v2026.12.19 - 2026-12-28
 
 ### Added
 - **Fleet Management: Settings Sync and Automatic Backups.** **Settings > Fleet**, **Settings > Backups** and each kiosk's page now coordinate Kiosk Satellite fleets and configuration backups. **Settings Sync** keeps an isolated vault per fleet with opaque settings snapshots, profiles, content-addressed binary blobs (plugin packages, custom wake word models and uploaded APKs) and compare-and-swap Native Dashboards without coupling Ground Control's release cycle to Kiosk Satellite's setting schema. Multiple independent fleets can run side by side under **Synced fleets** with custom fleet labels, the status of each follower and per-fleet **Change leader** failover that transfers leadership without re-inviting followers and turns **Lead this fleet** off on the previous leader if it reconnects. **Automatic Backups** saves full `kiosk-satellite-config` exports per kiosk on a configurable 12-hour, daily, 3-day or weekly schedule with per-kiosk retention (1 to 30 automatic backups) plus **Back up now**, download and delete on each kiosk's page. Fleet vaults and kiosk configuration backups are included inside Ground Control's own ZIP backups.
