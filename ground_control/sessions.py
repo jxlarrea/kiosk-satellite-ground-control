@@ -121,6 +121,8 @@ def listing(record: dict[str, Any]) -> dict[str, Any]:
                 "speaker": stats.get("speaker"), "end": stats.get("end"),
                 "audio_s": stats.get("audio_s"), "dropped_s": stats.get("dropped_s"),
                 "has_audio": record.get("has_audio", False), "heard": heard(record)})
+    if record.get("trimming") is False:
+        out["trimming"] = False
     return out
 
 
@@ -305,8 +307,12 @@ class SessionStore:
 
             prev["events"] = prev.get("events", []) + [moved(e) for e in record.get("events", [])]
             prev["timeline"] = prev.get("timeline", []) + [moved(t) for t in record.get("timeline", [])]
-            prev["released"] = prev.get("released", []) + [[round(a + offset, 3), round(b + offset, 3)]
-                                                            for a, b in record.get("released", [])]
+            if record.get("released") or "released" in prev:
+                prev["released"] = prev.get("released", []) + [[round(a + offset, 3), round(b + offset, 3)]
+                                                                for a, b in record.get("released", [])]
+            if record.get("user_speech"):
+                prev["user_speech"] = prev.get("user_speech", []) + [[round(a + offset, 3), round(b + offset, 3)]
+                                                                     for a, b in record["user_speech"]]
             prev["followups"] = prev.get("followups", []) + [offset]
             if record.get("signals"):
                 prev["signals"] = prev.get("signals", []) + [moved(s) for s in record["signals"]]
@@ -320,9 +326,13 @@ class SessionStore:
             old, new = prev.get("stats") or {}, record.get("stats") or {}
             stats = {**old, **{k: new[k] for k in ("end", "rejected", "model") if k in new}}
             for key in _SUMMED:
-                stats[key] = round(float(old.get(key) or 0) + float(new.get(key) or 0), 3)
+                if key in old or key in new or prev.get("trimming") is not False:
+                    stats[key] = round(float(old.get(key) or 0) + float(new.get(key) or 0), 3)
+            if "speech_s" in old or "speech_s" in new:
+                stats["speech_s"] = round(float(old.get("speech_s") or 0) + float(new.get("speech_s") or 0), 3)
             stats["audio_s"] = round(stats["audio_s"] + TURN_GAP_S, 3)
-            stats["turns"] = int(stats["turns"])
+            if "turns" in stats:
+                stats["turns"] = int(stats["turns"])
             # Who the conversation is with: the first turn that recognized
             # them, since a follow-up only carries that on.
             if not (old.get("speaker") or {}).get("name"):

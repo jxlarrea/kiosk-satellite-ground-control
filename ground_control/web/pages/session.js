@@ -376,7 +376,7 @@ function details(record, people) {
     ["Started by", STARTED[wake.interaction]],
     ["Talk right after the wake word", wake.seamless ? "On" : null],
     ["Answers", answersLabel(record, people)],
-    ["Mode", modeLabel(record.mode)],
+    ["Mode", modeLabel(record.mode, record.trimming)],
     ["Speaker model", record.model === "light" ? "Light" : "Accurate"],
     ...Object.entries(record.kiosk || {}).map(([key, value]) => {
       const [title, show] = FACTS[key] || [spaced(key)[0].toUpperCase() + spaced(key).slice(1), (v) => String(v)];
@@ -430,25 +430,29 @@ export async function render({ id }) {
   const end = (record.events || []).find((e) => e.type === "end_of_speech");
   const sent = end && end.reason !== "silence" ? end.t : total;
   const follow = record.mode === "follow";
+  const trimmed = follow && record.trimming !== false;
   const at = (t) => `${(t / total) * 100}%`;
 
   // ── Timeline ────────────────────────────────────────────────────────────
   const wave = h("div", { class: "wave", role: "img", "aria-label": "Waveform of the session" });
   const raw = record.has_audio ? audioBytes(`api/sessions/${id}/audio/raw`) : null;
-  raw?.then((buf) => wave.replaceChildren(...(follow ? followWave(pcm(buf), total, record.released || [], color)
+  raw?.then((buf) => wave.replaceChildren(...(trimmed ? followWave(pcm(buf), total, record.released || [], color)
+    : follow ? followWave(pcm(buf), total, [[0, total]], color)
     : waveform(pcm(buf), total, record.events || [], color)))).catch(() => wave.closest(".wavebox")?.remove());
   const spoke = answers(record, total);
   const marks = [...(end && !follow ? [[sent, `Stopped, ${secs(sent)}`]] : []), ...(record.followups || []).map((t) => [t, "Follow-up"])];
   const swatch = (background, text, opacity = 1) => h("span", {}, h("i", { class: "swb", style: { background, opacity } }), text);
-  const legend = h("div", { class: "legend" }, follow
+  const legend = h("div", { class: "legend" }, trimmed
     ? [swatch(color, "Sent to the assistant"), swatch("var(--other)", "Left out", 0.45), spoke.length ? swatch("var(--outline)", "The assistant talking", 0.5) : null]
-    : [swatch(color, "Before speech", 0.55), swatch(color, speaker.name || "Speaker"), swatch("var(--other)", "Other voice, left out"), swatch("var(--other)", "After the end", 0.3)]);
+    : follow
+      ? [swatch(color, speaker.name || "As heard"), spoke.length ? swatch("var(--outline)", "The assistant talking", 0.5) : null]
+      : [swatch(color, "Before speech", 0.55), swatch(color, speaker.name || "Speaker"), swatch("var(--other)", "Other voice, left out"), swatch("var(--other)", "After the end", 0.3)]);
   const timeline = h("div", { class: "card tl" }, legend,
     record.has_audio ? h("div", { class: `wavebox ${marks.length ? "marked" : ""}` },
       spoke.map(([a, b]) => h("div", { class: "ans", style: { left: at(a), width: at(b - a) } })), wave,
       marks.map(([t, text]) => h("div", { class: "mk", style: { left: at(t) } },
         h("span", { class: "mklbl", style: t / total > 0.8 ? { left: "auto", right: "0", paddingRight: "6px" } : null }, text)))) : null,
-    follow ? h("div", { class: "sent", "aria-hidden": "true" }, (record.released || []).map(([a, b]) => h("i", { style: { left: at(a), width: at(b - a), background: color } }))) : null,
+    trimmed ? h("div", { class: "sent", "aria-hidden": "true" }, (record.released || []).map(([a, b]) => h("i", { style: { left: at(a), width: at(b - a), background: color } }))) : null,
     axis(total), fold("Voice scores", h("div", {}, scores(record, total, color))));
 
   // ── Audio ───────────────────────────────────────────────────────────────
@@ -463,28 +467,32 @@ export async function render({ id }) {
   }
   if (record.has_audio) {
     audios.push(Object.assign(player(`api/sessions/${id}/audio/raw`, "As heard", secs(total)), { short: "Heard" }));
-    about.push("As heard: what the kiosk's microphone recorded.");
-    const padding = record.sent_padding || [];
-    const lead = record.lead_in_s || 0;
-    const exact = record.sent_samples != null;
-    const cleaned = !follow && record.mode !== "gated";
-    const length = !follow ? sent : exact ? record.sent_samples / 16000 : (stats.released_s ?? 0) + lead;
-    const clean = Object.assign(player(`api/sessions/${id}/audio/clean`, cleaned ? "Cleaned" : "Sent to the assistant", secs(length),
-      follow && !exact && record.tail_s ? `Without the ${record.tail_s} s of silence after the command` : null), { short: cleaned ? "Cleaned" : "Sent" });
-    audios.push(clean);
-    about.push(cleaned || !follow ? `${clean.title}: the same audio with other voices replaced with silence.`
-      : exact ? "Sent to the assistant: what is left after Trimming and any Isolation, with the silence that keeps the stream open or finishes a command."
-        : "Sent to the assistant: what is left after Trimming and any Isolation.");
-    if (lead) about.push(`The command started right after the wake word, so ${lead} s of silence was added before it.`);
-    // In follow mode, the sent audio lines up with what was heard.
-    if (follow) {
-      clean.place = (samples) => {
-        const speech = withoutPadding(samples, padding);
-        const out = placed(speech, record.released || [], total, lead);
-        if (out === speech) return samples;
-        clean.at = (t) => heardAt(speechTime(t, padding), record.released, lead) / total;
-        return out;
-      };
+    about.push(follow && !trimmed
+      ? "As heard: what the kiosk's microphone recorded and streamed directly to the assistant."
+      : "As heard: what the kiosk's microphone recorded.");
+    if (!follow || trimmed) {
+      const padding = record.sent_padding || [];
+      const lead = record.lead_in_s || 0;
+      const exact = record.sent_samples != null;
+      const cleaned = !follow && record.mode !== "gated";
+      const length = !follow ? sent : exact ? record.sent_samples / 16000 : (stats.released_s ?? 0) + lead;
+      const clean = Object.assign(player(`api/sessions/${id}/audio/clean`, cleaned ? "Cleaned" : "Sent to the assistant", secs(length),
+        follow && !exact && record.tail_s ? `Without the ${record.tail_s} s of silence after the command` : null), { short: cleaned ? "Cleaned" : "Sent" });
+      audios.push(clean);
+      about.push(cleaned || !follow ? `${clean.title}: the same audio with other voices replaced with silence.`
+        : exact ? "Sent to the assistant: what is left after Trimming and any Isolation, with the silence that keeps the stream open or finishes a command."
+          : "Sent to the assistant: what is left after Trimming and any Isolation.");
+      if (lead) about.push(`The command started right after the wake word, so ${lead} s of silence was added before it.`);
+      // In follow mode, the sent audio lines up with what was heard.
+      if (trimmed) {
+        clean.place = (samples) => {
+          const speech = withoutPadding(samples, padding);
+          const out = placed(speech, record.released || [], total, lead);
+          if (out === speech) return samples;
+          clean.at = (t) => heardAt(speechTime(t, padding), record.released, lead) / total;
+          return out;
+        };
+      }
     }
   }
   const levels = h("div");

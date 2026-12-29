@@ -530,7 +530,8 @@ class GroundControl:
                    wake: dict[str, object] | None = None, asked: bool | None = None,
                    face: Callable[[], str | None] | None = None, align: bool = True,
                    wake_primer=None, prior_audio=None,
-                   prior_user_emb=None, prior_other_embs=None) -> "Follow":
+                   prior_user_emb=None, prior_other_embs=None,
+                   trimming: bool = True) -> "Follow":
         """``isolation``: the kiosk's own switch. Isolation runs when that and
         the service's setting are both on.
 
@@ -546,9 +547,14 @@ class GroundControl:
         faces on (``FollowConfig.face``).
 
         ``align``: the kiosk's own Wake Word Aligner switch. The end of the
-        wake word is looked for when that and the service's setting are both on."""
+        wake word is looked for when that and the service's setting are both on.
+
+        ``trimming``: when false, only speaker and rejection events go back."""
         from .follow import Follow, FollowConfig
 
+        if not trimming:
+            isolation = False
+            align = False
         find, late = None, False
         phrase = (wake or {}).get("wake_word")
         if align and wake and wake.get("seamless") and phrase and anchor is not None and speaker is None:
@@ -565,9 +571,10 @@ class GroundControl:
                 engine = wake.get("wake_word_engine")
                 late = isinstance(engine, str) and engine.strip().lower() != "vswakeword"
 
-        cfg = FollowConfig(policy=policy, people=people, short_answers=asked if self.short_answers else False,
+        cfg = FollowConfig(policy=policy, people=people, trimming=trimming,
+                           short_answers=asked if self.short_answers else False,
                            face=face, eos_silence_s=FINISHED_SPEAKING[self.finished_speaking],
-                           **({} if self.tail_silence else {"tail_silence_s": 0.0}))
+                           **({} if self.tail_silence and trimming else {"tail_silence_s": 0.0}))
         return Follow(cfg, self.model, self.active, self.vad, self.people,
                       anchor=anchor, speaker=speaker, isolator=self.isolator() if isolation else None,
                       wake_word_end=find, late_start=late,

@@ -442,7 +442,8 @@ export function secs(s) {
 }
 
 /** live, gated or follow, as the pages name it. */
-export function modeLabel(mode) {
+export function modeLabel(mode, trimming = true) {
+  if (mode === "follow" && trimming === false) return "Recognition only (Trimming off)";
   return mode === "gated" ? "Gated" : mode === "follow" ? "Follow" : "Live";
 }
 

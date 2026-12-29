@@ -84,6 +84,10 @@ class FollowConfig:
     policy: str = "anyone"
     """anyone, enrolled (anyone enrolled) or people (only ``people``)."""
     people: tuple[str, ...] = ()
+    trimming: bool = True
+    """Pass on only the user's speech and end each turn when they stop. Off,
+    the kiosk streams its own microphone and only receives speaker and
+    rejection events."""
     speech_threshold: float = 0.5
     speech_release: float = 0.35
     check_window_s: float = 1.0
@@ -434,7 +438,7 @@ class Follow:
         front of the stream (``_with_command_start``). Only with
         ``wake_word_end``, which says where the command begins in the anchor."""
         self.cfg = cfg
-        self.isolator = isolator
+        self.isolator = isolator if cfg.trimming else None
         """Isolation's model (the Voice Isolator), or None. It needs the Accurate model's voiceprints."""
         self.model = model
         self.embedder = embedder
@@ -556,9 +560,14 @@ class Follow:
         self._pending_events: list[dict[str, Any]] = []
         self._household_embs: dict[int, np.ndarray] = {}
         self._household_settled = False
+        self._live_speech: list[np.ndarray] = []
+        self._live_speech_n = 0
+        self._live_silence_n = 0
+        self._live_identify_at = 0.0
+        self._live_short_checked = False
         self.anchor_audio = anchor.astype(np.float32) if anchor is not None else None
         """The wake word as the kiosk sent it, for the session's audio."""
-        self._find_end = wake_word_end if anchor is not None and len(anchor) else None
+        self._find_end = wake_word_end if cfg.trimming and anchor is not None and len(anchor) else None
         """Set until the end of the wake word has been looked for."""
         self._wake_end = 0
         """How much of the stream's start is still the wake word, in samples."""
@@ -711,8 +720,12 @@ class Follow:
         cfg = self.cfg
         for p in self._vad.feed(audio):
             was = self._speech[-1] if self._speech else False
-            self._speech.append(p >= cfg.speech_threshold or (was and p >= cfg.speech_release))
-            self._maybe_check(len(self._speech) * FRAME)
+            sp = p >= cfg.speech_threshold or (was and p >= cfg.speech_release)
+            self._speech.append(sp)
+            frame_end = len(self._speech) * FRAME
+            if not cfg.trimming and not self._identified and not self._rejected:
+                self._feed_live_identify(sp, frame_end, events)
+            self._maybe_check(frame_end)
         if self._find_end is not None and self.n >= int(cfg.wake_word_wait_s * SR):
             self._find_wake_word_end()
         if self._waiting_for_household(False) and any(self._speech):
@@ -725,10 +738,85 @@ class Follow:
         self._cpu += time.process_time() - t0
         return self._merge(events)
 
+    def _answer_playing(self) -> bool:
+        """Whether the kiosk reported that the assistant's answer is still playing."""
+        return bool(self._answers and self._answers[-1][1] is None)
+
+    def _feed_live_identify(self, speech: bool, frame_end: int, events: list[dict[str, Any]]) -> None:
+        """With Trimming off, name an enrolled speaker without waiting for the
+        trimming hold-back window, so a fast server VAD gets the name before
+        starting an answer."""
+        if not len(self._ids) or self._answer_playing():
+            return
+        cfg = self.cfg
+        if speech:
+            self._live_speech.append(self._audio(frame_end - FRAME, frame_end).copy())
+            self._live_speech_n += FRAME
+            max_frames = int(6.0 * SR / FRAME)
+            if len(self._live_speech) > max_frames:
+                self._live_speech.pop(0)
+            self._live_silence_n = 0
+            self._live_short_checked = False
+            speech_s = self._live_speech_n / SR
+            if speech_s < cfg.identify_after_s or speech_s < self._live_identify_at:
+                return
+            self._live_identify_at = speech_s + 0.25
+            clip = np.concatenate(self._live_speech)[-4 * SR:]
+            emb = self.embedder.embed(clip)
+            if (self._anchor_emb is not None
+                    and float(self._anchor_emb @ emb) < self.model.other_threshold - cfg.anchor_slack):
+                return
+            scores, raw_scores = self._person_scores(emb)
+            best = int(np.argmax(scores))
+            by = self._named_by(scores, best)
+            if not by:
+                return
+            score = float(scores[best])
+            raw_s = round(float(raw_scores[best]), 3)
+            self.timeline.append({"t": round(frame_end / SR, 3), "kind": "identify", "score": round(score, 3),
+                                  "id": self._ids[best], "turn": self.turns,
+                                  **({"raw_score": raw_s} if raw_s != round(score, 3) else {})})
+            self._identified = True
+            self._ref, self._ref_kind = self._rows[best], "person"
+            self._set_speaker(self._ids[best], score, by, events, frame_end)
+            if not self._allowed(self._ids[best]):
+                self._reject(events, frame_end, score)
+            return
+        if not self._live_speech_n or self._live_short_checked or not len(self._anchor_speech):
+            return
+        self._live_silence_n += FRAME
+        speech_s = self._live_speech_n / SR
+        if not (cfg.min_answer_s <= speech_s < cfg.identify_after_s) or self._live_silence_n < int(0.3 * SR):
+            return
+        self._live_short_checked = True
+        live_clip = np.concatenate(self._live_speech)
+        if (len(live_clip) >= int(0.4 * SR) and self._anchor_emb is not None
+                and float(self._anchor_emb @ self.embedder.embed(live_clip)) < self.model.other_threshold - cfg.anchor_slack):
+            return
+        combined = np.concatenate([self._anchor_speech, live_clip])[-4 * SR:]
+        if len(combined) < SR:
+            return
+        emb = self.embedder.embed(combined)
+        scores, raw_scores = self._person_scores(emb)
+        best = int(np.argmax(scores))
+        by = self._named_by(scores, best)
+        if not by:
+            return
+        score = float(scores[best])
+        raw_s = round(float(raw_scores[best]), 3)
+        self.timeline.append({"t": round(frame_end / SR, 3), "kind": "identify", "score": round(score, 3),
+                              "id": self._ids[best], "turn": self.turns, "wake_word": True,
+                              **({"raw_score": raw_s} if raw_s != round(score, 3) else {})})
+        self._identified = True
+        self._ref, self._ref_kind = self._rows[best], "person"
+        self._set_speaker(self._ids[best], score, by, events, frame_end)
+        if not self._allowed(self._ids[best]):
+            self._reject(events, frame_end, score)
+
     def _keep_alive(self, events: list[dict[str, Any]]) -> None:
         """Keeps the stream open while it would get nothing: a keepalive event
         before the user's first speech, a little silence while a turn is held."""
-        if self._rejected or not (self._held or not self.released):
+        if not self.cfg.trimming or self._rejected or not (self._held or not self.released):
             return
         every = int(self.cfg.keepalive_every_s * SR)
         if self.n - self._out_at < every:
@@ -776,6 +864,22 @@ class Follow:
                 self._identify_heard(events, self.n, final=True)
             if self.in_turn:
                 self._end_turn(events)
+        if not self.cfg.trimming:
+            events.append({
+                "type": "stats",
+                "mode": "follow",
+                "trimming": False,
+                "end": "rejected" if self._rejected else None,
+                "audio_s": round(self.n / SR, 2),
+                "speech_s": round(sum(b - a for a, b in self.released) / SR, 2),
+                "speaker": self.speaker,
+                "rejected": self._rejected,
+                "checks": sum(1 for x in self.timeline if x["kind"] == "check"),
+                "cpu_ms": round(self._cpu * 1000),
+                "wall_ms": round((time.monotonic() - self._started) * 1000),
+                "model": self.model.key,
+            })
+            return self._merge(events)
         end = ("rejected" if self._rejected else "other_voice" if self.dropped_s > 0
                else "silence" if (self.turns and not open_turn) else None)
         events.append({
@@ -1177,7 +1281,7 @@ class Follow:
                 self._turn_start = fs
                 self._other_reported = False
                 self._turn_user_s = 0.0
-                if not self._tentative:
+                if not self._tentative and self.cfg.trimming:
                     events.append({"type": "turn_start", "t": round(fs / SR, 3), "turn": self.turns})
                 tight_from = max(fs - int(cfg.pad_s * SR), self._last_other_end, self._decided_floor(),
                                  self._wake_end, self._after_answer(fs))
@@ -1213,8 +1317,9 @@ class Follow:
                          or ((self.speaker is None or self.speaker.get("by") != "face")
                              and self._turn_user_s * SR > self._cadence + FRAME))):
                 self._tentative = False
-                events.append({"type": "turn_start", "t": round(self._turn_start / SR, 3), "turn": 1})
-                events.extend(self._tentative_events)
+                if self.cfg.trimming:
+                    events.append({"type": "turn_start", "t": round(self._turn_start / SR, 3), "turn": 1})
+                    events.extend(self._tentative_events)
                 self._tentative_events = []
             if (self.turns == 1 and not self._is_continuation) or not self._identified or self._ref_kind in ("anchor", "first"):
                 self._user_speech.append((fs, fe))
@@ -1226,8 +1331,9 @@ class Follow:
                 self.dropped_s += FRAME / SR
                 if not self._other_reported:
                     self._other_reported = True
-                    (self._tentative_events if self._tentative else events).append(
-                        {"type": "other_voice", "t": round(fs / SR, 3), "turn": self.turns})
+                    if self.cfg.trimming:
+                        (self._tentative_events if self._tentative else events).append(
+                            {"type": "other_voice", "t": round(fs / SR, 3), "turn": self.turns})
         else:
             if self.in_turn:
                 self._pending_gap.append((fs, fe))
@@ -1292,16 +1398,17 @@ class Follow:
             # Only an accepted turn can serve as a reference for later turns.
             self._first_turn = (max(self._turn_start - int(self.cfg.pad_s * SR), self._wake_end), self._last_user_end)
             self._first_turn_end = self._last_user_end
-        if tentative:
+        if tentative and self.cfg.trimming:
             events[mark:mark] = [{"type": "turn_start", "t": round(self._turn_start / SR, 3), "turn": self.turns}, *waiting]
-        tail = int(self.cfg.tail_silence_s * SR)
+        tail = int(self.cfg.tail_silence_s * SR) if self.cfg.trimming else 0
         if tail and self.released and not self._rejected:
             # After the last word, for speech to text that needs audio past it.
             self.tail_s = self.cfg.tail_silence_s
             events.append({"type": "audio", "t": round(self._last_user_end / SR, 3), "tail": True,
                            "audio": np.zeros(tail, dtype=np.float32)})
-        events.append({"type": "turn_end", "t": round(self._last_user_end / SR, 3), "turn": self.turns,
-                       "speech_s": round(self._turn_user_s, 2)})
+        if self.cfg.trimming:
+            events.append({"type": "turn_end", "t": round(self._last_user_end / SR, 3), "turn": self.turns,
+                           "speech_s": round(self._turn_user_s, 2)})
         if first and not early:
             self._after_first_turn(events)
 
@@ -1956,6 +2063,8 @@ class Follow:
             self.dropped_s += (b - a) / SR
 
     def _send(self, chunk: np.ndarray, a: int, events: list[dict[str, Any]]) -> None:
+        if not self.cfg.trimming:
+            return
         self._out_at = self.n
         if self._sent_n < self.cfg.keep_s * SR:
             self._sent.append(chunk)

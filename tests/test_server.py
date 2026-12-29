@@ -175,3 +175,113 @@ def test_apple_silicon_is_found_from_the_cpu_implementer(tmp_path):
     cpu.write_text("processor\t: 0\nvendor_id\t: GenuineIntel\n")
     assert not apple_silicon(cpu)
     assert not apple_silicon(tmp_path / "missing")
+
+
+async def test_follow_session_with_trimming_off_recognizes_speaker_and_sends_no_audio(client, speakers, voice):
+    import base64
+
+    r = await client.post("/api/people", json={"name": "Ana"}, headers=GOOD)
+    assert r.status == 201
+    ana = await r.json()
+    r = await client.post(f"/api/people/{ana['id']}/enroll", data=wav_bytes(voice[speakers[0]]["enroll"]),
+                          headers=GOOD)
+    assert r.status == 200
+
+    ticket = approve(client, "realtime-kiosk")
+    anchor_pcm = float_to_pcm16(voice[speakers[0]]["test"][: int(1.2 * SR)])
+    ws = await client.ws_connect("/api/session")
+    await ws.send_json({
+        "type": "start",
+        "token": "good",
+        "ticket": ticket,
+        "device_id": "realtime-kiosk",
+        "device_name": "Living Room",
+        "mode": "follow",
+        "trimming": False,
+        "isolation": True,
+        "wake_word_aligner": True,
+        "policy": "anyone",
+        "anchor": base64.b64encode(anchor_pcm).decode(),
+        "assistant": "realtime",
+        "interaction": "wake_word",
+        "wake_word": "Hey Jarvis",
+    })
+    ready = await ws.receive_json()
+    assert ready["type"] == "ready"
+    sid = ready["session"]
+
+    clip = np.concatenate([voice[speakers[0]]["test"][int(1.5 * SR):int(4.5 * SR)],
+                           voice[speakers[2]]["test"][:int(2.0 * SR)],
+                           np.zeros(SR, dtype=np.float32)])
+    for c in chunks(clip):
+        await ws.send_bytes(float_to_pcm16(c))
+    await ws.send_json({"type": "signal", "name": "transcript", "text": "What is on my calendar?"})
+    await ws.send_json({"type": "signal", "name": "answer_start"})
+    await ws.send_json({"type": "signal", "name": "answer_end", "reason": "finished"})
+    await ws.send_json({"type": "end", "reason": "silence"})
+
+    events, binary_bytes = [], 0
+    async for msg in ws:
+        if msg.type == WSMsgType.BINARY:
+            binary_bytes += len(msg.data)
+        elif msg.type == WSMsgType.TEXT:
+            events.append(msg.json())
+
+    assert binary_bytes == 0
+    kinds = [e["type"] for e in events]
+    assert "speaker" in kinds and kinds[-1] == "stats"
+    for absent in ("turn_start", "turn_end", "other_voice", "keepalive"):
+        assert absent not in kinds
+    assert next(e for e in events if e["type"] == "speaker")["name"] == "Ana"
+    stats = events[-1]
+    assert stats["trimming"] is False and stats["end"] is None
+
+    rec_r = await client.get(f"/api/sessions/{sid}", headers=GOOD)
+    assert rec_r.status == 200
+    record = await rec_r.json()
+    assert record["trimming"] is False
+    assert "released" not in record
+    assert record.get("user_speech")
+    assert (await client.get(f"/api/sessions/{sid}/audio/raw", headers=GOOD)).status == 200
+    assert (await client.get(f"/api/sessions/{sid}/audio/wake", headers=GOOD)).status == 200
+    assert (await client.get(f"/api/sessions/{sid}/audio/clean", headers=GOOD)).status == 404
+
+    list_r = await client.get("/api/sessions", headers=GOOD)
+    listed = (await list_r.json())["sessions"][0]
+    assert listed["id"] == sid and listed["trimming"] is False
+
+    # Adding the session's speech to a person uses the matched user_speech spans from raw.wav.
+    leo = await (await client.post("/api/people", json={"name": "Leo"}, headers=GOOD)).json()
+    enr_r = await client.post(f"/api/sessions/{sid}/enroll", json={"person_id": leo["id"]}, headers=GOOD)
+    assert enr_r.status == 200 and (await enr_r.json())["added_s"] > 1.0
+
+    # A follow-up turn continuing the same trimming-off session merges cleanly without adding released or clean.wav.
+    ws2 = await client.ws_connect("/api/session")
+    await ws2.send_json({
+        "type": "start",
+        "token": "good",
+        "ticket": ticket,
+        "device_id": "realtime-kiosk",
+        "device_name": "Living Room",
+        "mode": "follow",
+        "trimming": False,
+        "policy": "anyone",
+        "speaker": ana["id"],
+        "continues": sid,
+        "assistant": "realtime",
+        "interaction": "follow_up",
+    })
+    ready2 = await ws2.receive_json()
+    assert ready2["session"] == sid
+    for c in chunks(np.concatenate([voice[speakers[0]]["test"][:int(2.0 * SR)], np.zeros(SR, dtype=np.float32)])):
+        await ws2.send_bytes(float_to_pcm16(c))
+    await ws2.send_json({"type": "end", "reason": "goodbye"})
+    async for _ in ws2:
+        pass
+
+    merged = await (await client.get(f"/api/sessions/{sid}", headers=GOOD)).json()
+    assert merged["trimming"] is False
+    assert "released" not in merged
+    assert len(merged.get("user_speech") or []) >= 2
+    assert merged["ended_by"] == "goodbye"
+    assert (await client.get(f"/api/sessions/{sid}/audio/clean", headers=GOOD)).status == 404

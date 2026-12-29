@@ -1140,3 +1140,77 @@ def test_a_later_turn_is_compared_with_the_voices_of_its_own_session(household, 
     f = Follow(FollowConfig(), ACCURATE, embedder, vad, people, anchor=user[: int(1.2 * SR)])
     events = [e for c in chunks(s.audio) for e in f.feed(c)] + f.finish()
     assert of(events, "stats")[0]["turns"] == 2 and not [p for p in f.timeline if p["kind"] == "voices"]
+
+
+def test_trimming_off_names_the_speaker_and_emits_no_audio_or_turn_events(household, speakers, voice, vad, embedder):
+    people, ana, _ = household
+    user, tv = held_out(speakers[0]), voice[speakers[2]]["test"]
+    s = (Script().add("quiet", silence(0.3)).add("tv", tv[:2 * SR]).add("user", user[2 * SR:5 * SR])
+         .add("tv", tv[2 * SR:4 * SR]).add("user", user[6 * SR:8 * SR]).add("quiet", silence(1.5)))
+    events, f = run(people, embedder, vad, s, anchor=anchor_of(user), trimming=False)
+    assert of(events, "speaker")[0]["id"] == ana.id
+    assert of(events, "speaker")[0]["by"] == "wake_word"
+    for suppressed in ("audio", "keepalive", "turn_start", "turn_end", "other_voice"):
+        assert not of(events, suppressed), suppressed
+    stats = of(events, "stats")[0]
+    assert stats["mode"] == "follow" and stats["trimming"] is False
+    assert stats["end"] is None and stats["rejected"] is False
+    assert "turns" not in stats and "dropped_s" not in stats and "released_s" not in stats
+    assert stats["speech_s"] > 2.0 and s.speech_share("user", f.released, vad) >= 0.8
+
+
+def test_trimming_off_identifies_live_speech_without_waiting_for_hold_back(household, speakers, voice, vad, embedder):
+    people, ana, _ = household
+    user = held_out(speakers[0])
+    f = Follow(FollowConfig(trimming=False), ACCURATE, embedder, vad, people)
+    recognized_at = None
+    fed = 0
+    for c in chunks(user[:4 * SR]):
+        fed += len(c)
+        for e in f.feed(c):
+            if e["type"] == "speaker" and e.get("id") == ana.id and recognized_at is None:
+                recognized_at = fed / SR
+    assert recognized_at is not None
+    # Identified around 1 s of speech, without the 0.8 s trimming hold-back.
+    assert recognized_at < 1.8
+
+
+def test_trimming_off_ignores_speech_while_the_assistant_answer_plays(household, speakers, voice, vad, embedder):
+    people, ana, leo = household
+    ana_clip, leo_clip = held_out(speakers[0]), held_out(speakers[1])
+    f = Follow(FollowConfig(trimming=False, policy="people", people=(ana.id,)), ACCURATE, embedder, vad, people)
+    # Assistant opening plays first and leaks into the microphone (simulated with Leo's voice).
+    f.signal("answer_start")
+    during_answer = [e for c in chunks(leo_clip[:2 * SR]) for e in f.feed(c)]
+    f.signal("answer_end")
+    assert not of(during_answer, "speaker") and not of(during_answer, "rejected")
+    # Once playback ends, Ana answers and is recognized without being rejected for the earlier playback.
+    after_answer = [e for c in chunks(ana_clip[:3 * SR]) for e in f.feed(c)]
+    assert of(after_answer, "speaker") and of(after_answer, "speaker")[0]["id"] == ana.id
+    assert not of(after_answer, "rejected")
+
+
+def test_trimming_off_rejects_unallowed_and_unenrolled_voices_and_runs_past_one_minute(
+    household, speakers, voice, vad, embedder
+):
+    people, ana, leo = household
+    ana_clip, leo_clip, guest = held_out(speakers[0]), held_out(speakers[1]), held_out(speakers[2])
+
+    # Disallowed enrolled voice.
+    events_leo, _ = run(people, embedder, vad, Script().add("leo", leo_clip[2 * SR:5 * SR]).add("quiet", silence(1.0)),
+                        anchor=anchor_of(leo_clip), trimming=False, policy="people", people=(ana.id,))
+    assert of(events_leo, "rejected") and not of(events_leo, "audio")
+    assert of(events_leo, "stats")[0]["end"] == "rejected"
+
+    # Unenrolled guest voice on a strict kiosk.
+    events_guest, _ = run(people, embedder, vad, Script().add("guest", guest[2 * SR:6 * SR]).add("quiet", silence(1.5)),
+                          anchor=anchor_of(guest), trimming=False, policy="enrolled")
+    assert of(events_guest, "rejected") and not of(events_guest, "audio")
+    assert of(events_guest, "stats")[0]["end"] == "rejected"
+
+    # A realtime conversation longer than 60 s keeps sliding its ring buffer without capping at 30 s.
+    long_script = Script().add("quiet", silence(35.0)).add("ana", ana_clip[:3 * SR]).add("quiet", silence(30.0))
+    events_long, _ = run(people, embedder, vad, long_script, trimming=False)
+    assert of(events_long, "speaker")[0]["id"] == ana.id
+    assert of(events_long, "stats")[0]["audio_s"] >= 67.0
+    assert of(events_long, "stats")[0]["end"] is None

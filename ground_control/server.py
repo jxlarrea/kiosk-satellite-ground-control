@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from aiohttp import WSMsgType, web
+import numpy as np
 
 from . import __version__
 from .logs import LOGS, line as log_line
@@ -573,9 +574,10 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
     # A follow-up in a conversation joins the session of its first turn.
     joins = start.get("continues") if mode == "follow" else None
     joins = joins if await vm.run(vm.sessions.continuing, joins, device_id) else None
+    trimming = start.get("trimming") is not False if mode == "follow" else False
     if mode == "follow":
         speaker = start.get("speaker") if isinstance(start.get("speaker"), str) else None
-        isolation = start.get("isolation") is not False
+        isolation = trimming and start.get("isolation") is not False
         # A follow-up has no wake word of its own: nothing to leave out.
         first = speaker is None and not start.get("continues")
         anchor = None
@@ -593,12 +595,13 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
             else None
         # The kiosk's own Wake Word Aligner switch. A kiosk that doesn't say
         # (an older Kiosk Satellite) has it on.
-        align = start.get("wake_word_aligner") is not False
+        align = trimming and start.get("wake_word_aligner") is not False
         wake_primer, prior_audio, prior_user_emb, prior_other_embs = (
             await vm.run(vm.sessions.continuation_state, joins) if joins else (None, None, None, [])
         )
         session = await vm.run(vm.new_follow, policy, anchor, people, speaker, isolation, wake if first else None,
-                               asked, face, align, wake_primer, prior_audio, prior_user_emb, prior_other_embs)
+                               asked, face, align, wake_primer, prior_audio, prior_user_emb, prior_other_embs,
+                               trimming)
     else:
         session = vm.new_session(mode=mode, policy=policy, people=people)
     sid = joins or new_id()
@@ -611,7 +614,8 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
     started = time.time()
     kept: list[dict[str, Any]] = []
     who = kiosk.name if kiosk else device_id or "an unknown kiosk"
-    _LOG.info("session %s from %s: %s mode, answers %s%s%s%s", sid, who, mode, policy,
+    _LOG.info("session %s from %s: %s mode%s, answers %s%s%s%s", sid, who, mode,
+              " (trimming off)" if mode == "follow" and not trimming else "", policy,
               f" ({len(people)} chosen)" if policy == "people" else "", ", a follow-up" if joins else "",
               _wake_text(wake))
     if policy == "people":
@@ -620,7 +624,7 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
 
     audio_started = False
     kiosk_closed = False
-    sent = SentAudio(session.cfg.keep_s) if mode == "follow" and vm.sessions.keep_audio else None
+    sent = SentAudio(session.cfg.keep_s) if mode == "follow" and trimming and vm.sessions.keep_audio else None
 
     async def send(events: list[dict[str, Any]]) -> None:
         nonlocal audio_started
@@ -724,7 +728,11 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
             record["signals"] = signals
         if ended_by:
             record["ended_by"] = ended_by
-        if mode == "follow":
+        if mode == "follow" and not trimming:
+            record["trimming"] = False
+            if session.released:
+                record["user_speech"] = [[round(a / 16000, 3), round(b / 16000, 3)] for a, b in session.released]
+        elif mode == "follow":
             # What went to the assistant, in seconds of what the kiosk sent.
             record["released"] = [[round(a / 16000, 3), round(b / 16000, 3)] for a, b in session.released]
             if session.lead_in_s:
@@ -905,13 +913,22 @@ async def session_enroll(request: web.Request) -> web.Response:
     pid = body.get("person_id")
     if not pid or vm.people.get(pid) is None:
         raise web.HTTPBadRequest(text="person_id must name a person")
-    path = vm.sessions.audio_path(sid, "clean") or vm.sessions.audio_path(sid, "raw")
+    clean_path = vm.sessions.audio_path(sid, "clean")
+    path = clean_path or vm.sessions.audio_path(sid, "raw")
     if path is None:
         raise web.HTTPNotFound(text="no audio for that session")
     record = vm.sessions.get(sid) or {}
+    audio = read_wav(path)
+    if clean_path is not None:
+        audio = without_padding(audio, record)
+    elif record.get("user_speech"):
+        parts = [audio[max(0, int(a * 16000)):min(len(audio), int(b * 16000))]
+                 for a, b in record["user_speech"] if b > a]
+        if parts:
+            audio = np.concatenate(parts)
     source = _source(vm, record.get("device_id"), record.get("device_name"))
     try:
-        seconds = await vm.run(vm.people.enroll, pid, without_padding(read_wav(path), record), vm.enroll_models(), source)
+        seconds = await vm.run(vm.people.enroll, pid, audio, vm.enroll_models(), source)
     except ValueError as err:
         raise web.HTTPBadRequest(text=str(err)) from err
     _LOG.info("added session %s to %s: %.1f s of speech", sid, vm.people.get(pid).name, seconds)

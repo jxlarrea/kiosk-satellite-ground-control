@@ -19,7 +19,7 @@ Turn the features on for each kiosk in Kiosk Satellite under **Settings > Ground
 | --- | --- |
 | Enable Voice Match | Turns on Recognition, which identifies who is talking. |
 | Answer and People | **Chosen people** makes the kiosk answer only the people picked under **People** and drop a command from anyone else. |
-| Enable Trimming | Sends everything the microphone picks up to Ground Control and passes on only the user's speech. |
+| Enable Trimming | Sends everything the microphone picks up to Ground Control and passes on only the user's speech. When off, only speaker recognition and voice rejection run. |
 | Enable Wake Word Aligner | Leaves the end of the wake word out of the command. Needs **Use Wake Word Aligner** on in Ground Control. |
 | Enable Isolation | Removes other voices under the user's words too. Needs **Use Isolation** on in Ground Control. |
 
@@ -199,7 +199,7 @@ On an Intel N100, you can speed up Accurate checks with the [CPU](installation.m
 | Speaker model | auto | Accurate or Light. See [Speaker Models](#speaker-models). |
 | Take short answers | on | Accepts a short reply like "yes" or "no" to a question from the assistant when the voice vaguely sounds like one of the people the kiosk accepts. A reply this short isn't enough to recognize who is speaking, so with this off it is ignored. Only applies to kiosks set to answer allowed users. See [Short Answers](#short-answers). |
 | **Trimming** | | |
-| Finished speaking detection | Default | How long a pause ends a command: 0.7 seconds of silence with Default or 1.25 seconds with Relaxed. With Relaxed every reply comes about half a second later. With a TV on, a command can also end a few seconds late and include some of the TV's speech. It also applies to kiosks with Voice Match on and Trimming off, where Kiosk Satellite's own **Finished speaking detection** has to be Relaxed too. |
+| Finished speaking detection | Default | How long a pause ends a command: 0.7 seconds of silence with Default or 1.25 seconds with Relaxed. With Relaxed every reply comes about half a second later. With a TV on, a command can also end a few seconds late and include some of the TV's speech. For Assist commands, it also applies when Voice Match is on and Trimming is off, where Kiosk Satellite's own **Finished speaking detection** has to be Relaxed too. Realtime conversations with Trimming off use the provider's own turn detection instead. |
 | Use Wake Word Aligner | on | Leaves the end of the wake word out of the command on kiosks with Trimming and **Talk right after the wake word** on in Kiosk Satellite. See [Wake Word Aligner](#wake-word-aligner). |
 | Use Isolation | off | Removes other voices under the user's words on kiosks with Trimming and Isolation on in Kiosk Satellite. Needs the Accurate model. |
 | Silence after the last word | on | Sends 0.3 seconds of silence after each command. Some speech to text, such as Google Cloud's, needs it to return the last word whole. |
