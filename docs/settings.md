@@ -15,7 +15,7 @@ Changes are saved right away and take precedence over the app's options or the c
 
 ## Fleet
 
-Each synced fleet has a card with its leader, its followers and whether each one is in sync. The menu on the card has:
+Each synced fleet has a card with its leader, its followers and whether each one is in sync. The button at the end of each kiosk's row opens its remote admin in a new tab. The menu on the card has:
 
 | Action | What it does |
 | --- | --- |

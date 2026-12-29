@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Iterable
 import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -51,6 +52,10 @@ _REV12 = re.compile(r"^[a-f0-9]{12}$")
 _BACKUP_NAME = re.compile(r"^kiosk-backup-(automatic|manual)-(\d{8}T\d{6})Z\.json$")
 _SAFE_SLUG = re.compile(r"[^a-z0-9-]+")
 _SAFE_ID = re.compile(r"[^a-zA-Z0-9._-]+")
+_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.I)
+_ADMIN_ORIGIN = re.compile(rf"https?://{_HOST.pattern}(?::\d{{1,5}})?/?", re.I)
+ADMIN_PORT = 2324
+"""Kiosk Satellite's remote admin, unless its Server port was changed."""
 
 
 class FleetError(Exception):
@@ -81,6 +86,31 @@ def is_newer(a: str, b: str) -> bool:
         if xa != xb:
             return xa > xb
     return False
+
+
+def admin_url(known: dict[str, Any] | None, address: str = "") -> str | None:
+    """Where a kiosk's remote admin opens. ``known`` is what its fleet says about it and ``address`` where
+    it last connected from. Its Admin URL comes first, as in Kiosk Satellite's own kiosk switcher."""
+    known = known or {}
+    own = str(known.get("adminUrl") or "").strip()
+    if len(own) <= 240 and _ADMIN_ORIGIN.fullmatch(own):
+        return own.rstrip("/")
+    tls = known.get("tls") is True
+    dns = str(known.get("dnsName") or "")
+    try:
+        ip = ipaddress.ip_address(address or str(known.get("address") or ""))
+        host = f"[{ip}]" if ip.version == 6 else str(ip)
+    except ValueError:
+        host = ""
+    if tls and _HOST.fullmatch(dns):
+        # A certificate for a name is not valid for the IP address.
+        host = dns
+    if not host:
+        return None
+    port = known.get("port")
+    if type(port) is not int or not 0 < port < 65536:
+        port = ADMIN_PORT
+    return f"{'https' if tls else 'http'}://{host}:{port}"
 
 
 def dashboard_rev(doc: dict[str, Any]) -> str:
@@ -1446,8 +1476,25 @@ class FleetStore:
 
     # ── public web UI summary ─────────────────────────────────────────────
 
+    def _directory(self) -> dict[str, dict[str, Any]]:
+        """What the leaders say about how to reach each kiosk, by its fleet id. The newest fleet wins."""
+        out: dict[str, dict[str, Any]] = {}
+        for entry in sorted(self.fleets.values(), key=lambda e: e["state"]["updated_at"] or 0):
+            st = entry["state"]
+            for d in (*st["followers"], *st["roster"]):
+                if isinstance(d, dict) and d.get("id"):
+                    out[str(d["id"])] = d
+        return out
+
+    def admin_urls(self, hub: Hub) -> dict[str, str | None]:
+        """The remote admin of each kiosk, by device id."""
+        with self._lock:
+            known = self._directory()
+            return {k.device_id: admin_url(known.get(k.fleet_id or k.device_id), k.address) for k in hub.kiosks.values()}
+
     def public(self, hub: Hub) -> dict[str, Any]:
         with self._lock:
+            known = self._directory()
             kiosks_by_fid = {(k.fleet_id or k.device_id): k for k in hub.kiosks.values()}
             all_leader_dev_ids = {entry["state"]["leader_device_id"] for entry in self.fleets.values()}
             fleet_by_dev: dict[str, str] = {}
@@ -1515,6 +1562,7 @@ class FleetStore:
                         "name": (k.name if k else None) or str(f.get("name") or fid),
                         "version": ver,
                         "connected": online,
+                        "admin_url": admin_url(known.get(fid), k.address if k else ""),
                         "profile": pid,
                         "profile_name": profiles_by_id.get(pid, pid),
                         "phase": phase,
@@ -1560,6 +1608,8 @@ class FleetStore:
                         "device_id": st["leader_device_id"],
                         "name": leader_name,
                         "connected": bool(leader_dev and leader_dev.connected),
+                        "admin_url": admin_url(known.get(st["leader_fleet_id"] or st["fleet_id"]),
+                                               leader_dev.address if leader_dev else ""),
                         "version": st["ks_version"],
                         "updated_at": st["updated_at"],
                         "auto_update": st["auto_update"],

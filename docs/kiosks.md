@@ -12,6 +12,8 @@ This page has a tile for every kiosk running Kiosk Satellite that has connected 
 
 Until it is approved, a kiosk gets no names, voices or faces and can't use Voice Match or Vision Match. Its status row in Kiosk Satellite shows **Waiting for approval**. **Decline** blocks the kiosk and its status row shows **Declined**. Renaming a kiosk in Kiosk Satellite updates its name on the Kiosks page and keeps its approval.
 
+**Open remote admin** in the menu of a kiosk's page opens the kiosk's remote admin in a new tab. Ground Control goes by the address the kiosk connects from and port 2324. For a kiosk in a fleet with Settings Sync, it also uses the port, **Use HTTPS** and **Admin URL** set on the kiosk. The entry is missing if Ground Control doesn't know the address, such as when the kiosk connects through a reverse proxy.
+
 **Remove access** in the menu of an approved kiosk's page stops it from using Voice Match and Vision Match until you approve it again.
 
 **Delete kiosk** in the same menu takes a kiosk you no longer use off the list and deletes its approval and look counts. Its sessions stay on the Sessions page until they expire. If the kiosk connects again, it shows up as **Waiting for approval**. To keep a kiosk that is still in use off the list, turn off **Enable Ground Control** on it before you delete it.

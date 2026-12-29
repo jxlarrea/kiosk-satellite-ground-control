@@ -205,10 +205,12 @@ async function fleet(on) {
     if (yes) change(async () => { await api(`api/fleet/${encodeURIComponent(f.vault_id)}`, { method: "DELETE" }); return api("api/fleet"); }, `${f.name} removed`);
   };
 
+  const admin = (k) => (k.admin_url ? h("a", { class: "ib", href: k.admin_url, target: "_blank", rel: "noreferrer",
+    "aria-label": `Open the remote admin of ${k.name}`, title: "Open remote admin" }, icon("open", 18)) : null);
   const follower = (m) => h("div", { class: "row slim nowrap", title: m.version ? `Kiosk Satellite ${m.version}` : null },
     dot(m.phase === "In sync" ? "ok" : m.phase === "Offline" || m.phase === "Left the fleet" ? "outline" : m.phase === "Declined" ? "error" : "warn"),
     h("div", { class: "grow" }, h("div", { class: "rt" }, m.name), m.profile && m.profile !== "default" ? h("div", { class: "rd" }, m.profile_name) : null),
-    h("span", { class: "val" }, m.phase.startsWith("Needs ") ? `${m.phase.replace("Needs ", "Needs version ")}` : m.phase));
+    h("span", { class: "val" }, m.phase.startsWith("Needs ") ? `${m.phase.replace("Needs ", "Needs version ")}` : m.phase), admin(m));
   const one = (f) => {
     const l = f.leader;
     const holds = listOf([plural(f.profiles_count, "profile"), plural(f.dashboards_count, "dashboard")]);
@@ -219,7 +221,7 @@ async function fleet(on) {
           { label: "Remove fleet", icon: "trash", danger: true, onclick: () => remove(f) }], `More for ${f.name}`)),
       h("div", { class: "row slim nowrap", title: l.version ? `Kiosk Satellite ${l.version}` : null }, dot(l.connected ? "ok" : "outline"),
         h("div", { class: "grow" }, h("div", { class: "rt" }, l.name), l.pending_promotion ? h("div", { class: "rd" }, "Taking over") : l.connected ? null : h("div", { class: "rd" }, "Offline")),
-        chip("Leader", "c-ok", icon("star", 14))),
+        chip("Leader", "c-ok", icon("star", 14)), admin(l)),
       f.followers.length ? firstOf(f.followers.map(follower), 8, "followers")
         : h("div", { class: "row slim" }, h("div", { class: "rd" }, "No followers yet. Add them on the leader under Settings > Fleet Management.")));
   };

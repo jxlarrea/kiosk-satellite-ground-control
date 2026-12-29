@@ -76,6 +76,7 @@ export async function render({ id, tab }) {
     title: kiosk.name,
     nodes: [
       pageHead(title, { back: "#/kiosks", sub: [dot, state, about, version], actions: menu([
+        kiosk.admin_url ? { label: "Open remote admin", icon: "open", href: kiosk.admin_url, newTab: true } : null,
         kiosk.access === "approved" ? { label: "Remove access", icon: "close", onclick: removeAccess } : null,
         { label: "Delete kiosk", icon: "trash", danger: true, onclick: remove }]) }),
       kiosk.access === "approved" ? null : notice({ icon: "info",

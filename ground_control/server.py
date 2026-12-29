@@ -13,6 +13,7 @@ import asyncio
 import base64
 import calendar
 import html
+import ipaddress
 import json
 import logging
 import math
@@ -1373,6 +1374,33 @@ def _rename_device(vm: GroundControl, device_id: str, name: str) -> None:
     vm.fleet.rename_device(device_id, name)
 
 
+def _default_gateway() -> str:
+    """Where this machine or container sends what is not on its network. Empty when it can't be read."""
+    try:
+        for line in Path("/proc/net/route").read_text().splitlines()[1:]:
+            f = line.split()
+            if len(f) > 2 and f[1] == "00000000" and f[2] != "00000000":
+                return str(ipaddress.IPv4Address(bytes.fromhex(f[2])[::-1]))
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def _kiosk_address(request: web.Request) -> str:
+    """The kiosk's own IP address, or empty when the connection doesn't show it: through a reverse proxy
+    or a published Docker port, every kiosk comes from the same address."""
+    if any(name in request.headers for name in ("X-Forwarded-For", "Forwarded", "X-Real-IP")):
+        return ""
+    try:
+        ip = ipaddress.ip_address(request.remote or "")
+    except ValueError:
+        return ""
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    if ip.is_loopback or ip.is_link_local or str(ip) == _default_gateway():
+        return ""
+    return str(ip)
+
+
 async def kiosk_ws(request: web.Request) -> web.WebSocketResponse:
     vm = request.app[VM]
     nonce = challenge()
@@ -1402,7 +1430,7 @@ async def kiosk_ws(request: web.Request) -> web.WebSocketResponse:
     k = vm.hub.register(device_id, name, str(hello.get("version") or ""), ws,
                         model=str(hello.get("model") or ""), enroll=hello.get("enroll") is True,
                         features=_features(hello.get("features")),
-                        fleet_id=str(hello.get("fleet_id") or "").strip()[:120])
+                        fleet_id=str(hello.get("fleet_id") or "").strip()[:120], address=_kiosk_address(request))
     _LOG.info("kiosk %s connected from %s: %s, Kiosk Satellite %s, enrollment %s%s", k.name, request.remote,
               k.model or "unknown model", k.version or "unknown version", "allowed" if k.enroll else "off",
               "" if k.access == "approved" else f", {'waiting for approval' if k.access == 'pending' else 'declined'}")
@@ -1527,7 +1555,9 @@ async def events_ws(request: web.Request) -> web.WebSocketResponse:
 
 
 async def kiosks_list(request: web.Request) -> web.Response:
-    return web.json_response({"kiosks": [k.public() for k in request.app[VM].hub.kiosks.values()]})
+    vm = request.app[VM]
+    urls = vm.fleet.admin_urls(vm.hub)
+    return web.json_response({"kiosks": [{**k.public(), "admin_url": urls[k.device_id]} for k in vm.hub.kiosks.values()]})
 
 
 async def kiosk_access(request: web.Request) -> web.Response:

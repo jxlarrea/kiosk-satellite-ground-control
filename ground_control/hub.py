@@ -30,7 +30,7 @@ from aiohttp import WSCloseCode, web
 _LOG = logging.getLogger(__name__)
 
 ACCESS = ("pending", "approved", "declined")
-KEPT = ("name", "model", "version", "fleet_id", "enroll", "features", "access", "last_seen")
+KEPT = ("name", "model", "version", "address", "fleet_id", "enroll", "features", "access", "last_seen")
 """What ``kiosks.json`` keeps of each kiosk."""
 
 
@@ -41,6 +41,8 @@ class Kiosk:
     model: str = ""
     """The kind of device, as Kiosk Satellite reports it (Echo Show 8 (2nd gen), Galaxy Tab S8)."""
     version: str = ""
+    address: str = ""
+    """The IP address the kiosk last connected from, empty when a proxy or Docker's network hides it."""
     fleet_id: str = ""
     """The kiosk's Fleet Management id in Kiosk Satellite."""
     enroll: bool = False
@@ -81,6 +83,7 @@ class Hub:
                     continue
                 k = Kiosk(device_id=device_id, name=str(v.get("name") or device_id))
                 k.model, k.version = str(v.get("model") or ""), str(v.get("version") or "")
+                k.address = str(v.get("address") or "")
                 k.fleet_id = str(v.get("fleet_id") or "")
                 k.enroll = v.get("enroll") is True
                 k.features = v.get("features") if isinstance(v.get("features"), dict) else {}
@@ -133,11 +136,12 @@ class Hub:
 
     def register(self, device_id: str, name: str, version: str, ws: web.WebSocketResponse,
                  model: str = "", enroll: bool = False, features: dict[str, Any] | None = None,
-                 fleet_id: str = "") -> Kiosk:
+                 fleet_id: str = "", address: str = "") -> Kiosk:
         now = time.time()
         k = self.kiosks.get(device_id) or Kiosk(device_id=device_id, name=name)
         k.name, k.version, k.connected, k.connected_at, k.last_seen, k._ws = name, version, True, now, now, ws
         k.model = model or k.model
+        k.address = address
         if fleet_id:
             k.fleet_id = fleet_id
         k.enroll = enroll

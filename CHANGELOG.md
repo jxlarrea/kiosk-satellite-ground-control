@@ -6,6 +6,7 @@ All notable changes to Kiosk Satellite Ground Control are documented here.
 
 ### Added
 - **Speaker recognition in realtime conversations with Trimming off (Kiosk Satellite #2215).** Realtime conversations with **Enable Trimming** off now open a `follow` session with `trimming: false`, keeping wake-word anchor matching, the 60-second sliding buffer, Face Recognition confirmation and **Allowed users on this kiosk** rejection while suppressing outgoing trimmed audio, `turn_start`, `turn_end` and `other_voice` frames. Live speech is scored right away without waiting for the 0.8-second Trimming hold-back window, while audio captured between `answer_start` and `answer_end` is skipped so assistant playback does not shift the speaker match. Sessions appear on the **Sessions** page as **Recognition only (Trimming off)** without writing a trimmed `clean.wav` file. Adding speech from one of those sessions to a person extracts the matched `user_speech` spans from `raw.wav`.
+- **Links to each kiosk's remote admin.** Every kiosk under **Settings > Fleet** has a button that opens its remote admin in a new tab. The menu on a kiosk's page has **Open remote admin** too.
 
 ## v2026.12.20 - 2026-12-28
 

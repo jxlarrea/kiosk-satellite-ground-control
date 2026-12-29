@@ -8,7 +8,8 @@ import zipfile
 import pytest
 
 from ground_control.auth import TokenCheck
-from ground_control.fleet import dashboard_rev
+from ground_control import server
+from ground_control.fleet import admin_url, dashboard_rev
 from ground_control.server import VM, build_app
 from ground_control.service import GroundControl
 
@@ -528,3 +529,58 @@ def test_legacy_single_fleet_migration(tmp_path):
     migrated = store.fleets["edd8d2865c666072"]
     assert migrated["state"]["leader_name"] == "KS Living Room Tablet"
     assert len(migrated["dashboards"]["items"]) == 1
+
+
+def test_admin_url():
+    """The Admin URL first, then the certificate's name, then the address the kiosk connects from."""
+    known = {"id": "A", "address": "192.168.1.30", "port": 2324}
+    assert admin_url(None) is None
+    assert admin_url(None, "192.168.1.9") == "http://192.168.1.9:2324"
+    assert admin_url(known) == "http://192.168.1.30:2324"
+    assert admin_url({**known, "port": 8080}, "192.168.1.31") == "http://192.168.1.31:8080"
+    assert admin_url({**known, "tls": True}) == "https://192.168.1.30:2324"
+    assert admin_url({**known, "tls": True, "dnsName": "hall.example.com"}) == "https://hall.example.com:2324"
+    assert admin_url({**known, "dnsName": "hall.example.com"}) == "http://192.168.1.30:2324"
+    assert admin_url({**known, "adminUrl": "https://hall.example.com"}, "192.168.1.31") == "https://hall.example.com"
+    assert admin_url(None, "fd00::5") == "http://[fd00::5]:2324"
+    # It ends up in a link, so anything that is not a plain web address is left out.
+    for bad in ("javascript:alert(1)", "https://a.b/path", "https://user@a.b", "https://a.b\nx", "//a.b"):
+        assert admin_url({**known, "adminUrl": bad}) == "http://192.168.1.30:2324"
+    assert admin_url({**known, "port": True}) == "http://192.168.1.30:2324"
+    assert admin_url({"address": "nope", "port": 2324}) is None
+
+
+async def test_admin_url_of_kiosks_and_fleet_members(client, monkeypatch):
+    monkeypatch.setattr(server, "_kiosk_address", lambda request: "192.168.1.77")
+    leader_ws, ticket = await _connect_approved(client, "ks-leader", "Leader", fleet_id="FID_L", leader=True)
+    alone_ws, _ = await _connect_approved(client, "ks-alone", "Alone")
+    r = await client.post("/api/fleet/kiosk/leader/sync", headers=_kiosk_headers("ks-leader", ticket), json={
+        "fleet_id": "FID_L", "ks_version": "2026.12.28", "master_settings": {}, "profiles": [], "profile_payloads": {},
+        "followers": [{"id": "FID_F", "name": "Follower", "address": "192.168.1.41", "port": 2325, "token": "t"}],
+        "roster": [{"id": "FID_L", "name": "Leader", "address": "192.168.1.77", "port": 2324, "tls": True},
+                   {"id": "FID_F", "name": "Follower", "address": "192.168.1.41", "port": 2325}]})
+    assert r.status == 200
+    urls = {k["device_id"]: k["admin_url"] for k in (await (await client.get("/api/kiosks", headers=GOOD)).json())["kiosks"]}
+    assert urls == {"ks-leader": "https://192.168.1.77:2324", "ks-alone": "http://192.168.1.77:2324"}
+    fleet = (await (await client.get("/api/fleet", headers=GOOD)).json())["fleets"][0]
+    assert fleet["leader"]["admin_url"] == "https://192.168.1.77:2324"
+    # Not connected to this Ground Control, but its leader knows where it is.
+    assert [f["admin_url"] for f in fleet["followers"]] == ["http://192.168.1.41:2325"]
+    await leader_ws.close()
+    await alone_ws.close()
+
+
+def test_kiosk_address(monkeypatch):
+    from aiohttp.test_utils import make_mocked_request
+
+    def seen(remote, headers=None):
+        request = make_mocked_request("GET", "/api/kiosk", headers=headers or {})
+        return server._kiosk_address(request.clone(remote=remote))
+
+    monkeypatch.setattr(server, "_default_gateway", lambda: "172.17.0.1")
+    assert seen("192.168.1.30") == "192.168.1.30"
+    assert seen("::ffff:192.168.1.30") == "192.168.1.30"
+    assert seen("172.17.0.1") == ""  # a published Docker port
+    assert seen("127.0.0.1") == ""
+    assert seen("fe80::1") == ""
+    assert seen("192.168.1.2", {"X-Forwarded-For": "192.168.1.30"}) == ""

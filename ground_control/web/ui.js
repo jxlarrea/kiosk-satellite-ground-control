@@ -66,6 +66,7 @@ const PATHS = {
   speaker: '<rect x="6" y="3" width="12" height="18" rx="3"/><circle cx="12" cy="14" r="3"/><path d="M12 7h.01"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2-2.4 3.6M12 16.8h.01"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  open: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
   star: '<path d="m12 4 2.4 5 5.6.7-4.1 3.8 1.1 5.5-5-2.8-5 2.8 1.1-5.5L4 9.7l5.6-.7z"/>',
 };
 
@@ -243,7 +244,7 @@ export function menu(items, label = "More") {
     if (layer?.anchor === b) { closeLayer(); return; }
     const entries = list.map((it) => {
       const attrs = { class: it.danger ? "danger" : "", role: "menuitem", tabindex: "-1" };
-      return it.href ? h("a", { ...attrs, href: it.href, onclick: () => closeLayer() }, icon(it.icon, 18), it.label)
+      return it.href ? h("a", { ...attrs, href: it.href, ...(it.newTab ? { target: "_blank", rel: "noreferrer" } : {}), onclick: () => closeLayer() }, icon(it.icon, 18), it.label)
         : h("button", { ...attrs, type: "button", disabled: it.disabled, onclick: () => { closeLayer(true); it.onclick(); } }, icon(it.icon, 18), it.label);
     });
     const panel = h("div", { class: "pop menu", role: "menu", "aria-label": label }, entries);
