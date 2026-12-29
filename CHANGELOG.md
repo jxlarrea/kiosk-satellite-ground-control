@@ -2,7 +2,7 @@
 
 All notable changes to Kiosk Satellite Ground Control are documented here.
 
-## Unreleased
+## v2026.12.20 - 2026-12-28
 
 ### Fixes
 - **Held audio booked as sent when a session closed mid-turn (#56).** If a follow session was closed from the kiosk while Isolation was still holding an unfinished turn, finishing the session ran Voice Isolator anyway and recorded the held audio in `sent-to-assistant.wav` and `released_s` even though none of it went out before the session closed. Unfinished held turns are now dropped when the session closes without running Isolation or recording them as sent.
