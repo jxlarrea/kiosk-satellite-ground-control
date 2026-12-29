@@ -743,25 +743,41 @@ class Follow:
         else:
             events.append({"type": "keepalive", "t": t, "ms": round(self.cfg.keepalive_s * 1000)})
 
-    def finish(self) -> list[dict[str, Any]]:
-        early: list[dict[str, Any]] = []
-        if self._head_held is not None:
-            # Over before the end of the wake word was looked for: what came in goes through now.
-            head = self._with_command_start(np.zeros(0, dtype=np.float32), final=True)
-            if len(head):
-                early = self.feed(head)
-        events, self._pending_events = self._pending_events, []
-        events = early + events
-        self._decide(events, final=True)
-        if self.in_turn and self.turns == 1 and self._held:
-            # A held first turn settles who the user is as it ends, see ``_end_turn``.
-            self._end_turn(events)
-        if self._ref_kind == "likely" and not self._identified and self._heard:
-            self._identify_heard(events, self.n, final=True)
-        if self.in_turn:
-            self._end_turn(events)
+    def finish(self, *, closed: bool = False) -> list[dict[str, Any]]:
+        open_turn = False
+        if closed:
+            self._head_held = None
+            events, self._pending_events = self._pending_events, []
+            if self.in_turn:
+                self.in_turn = False
+                self._pending_gap = []
+                if self._tentative:
+                    self._tentative = False
+                    self._tentative_events = []
+                    self.turns -= 1
+                else:
+                    open_turn = True
+                held, self._held = self._held, []
+                self._unrelease(held)
+        else:
+            early: list[dict[str, Any]] = []
+            if self._head_held is not None:
+                # Over before the end of the wake word was looked for: what came in goes through now.
+                head = self._with_command_start(np.zeros(0, dtype=np.float32), final=True)
+                if len(head):
+                    early = self.feed(head)
+            events, self._pending_events = self._pending_events, []
+            events = early + events
+            self._decide(events, final=True)
+            if self.in_turn and self.turns == 1 and self._held:
+                # A held first turn settles who the user is as it ends, see ``_end_turn``.
+                self._end_turn(events)
+            if self._ref_kind == "likely" and not self._identified and self._heard:
+                self._identify_heard(events, self.n, final=True)
+            if self.in_turn:
+                self._end_turn(events)
         end = ("rejected" if self._rejected else "other_voice" if self.dropped_s > 0
-               else "silence" if self.turns else None)
+               else "silence" if (self.turns and not open_turn) else None)
         events.append({
             "type": "stats",
             "mode": "follow",
@@ -1919,10 +1935,8 @@ class Follow:
             out["to_other"] = round(float(o @ e), 3)
         return out
 
-    def _leave_out(self, held: list[tuple[int, int]]) -> None:
-        """A held turn that turned out not to be the user's: nothing of it
-        goes to the assistant and it no longer counts as released."""
-        for a, b in held:
+    def _unrelease(self, spans: list[tuple[int, int]]) -> None:
+        for a, b in spans:
             kept: list[tuple[int, int]] = []
             for ra, rb in self.released:
                 if rb <= a or ra >= b:
@@ -1933,6 +1947,12 @@ class Follow:
                 if rb > b:
                     kept.append((b, rb))
             self.released = kept
+
+    def _leave_out(self, held: list[tuple[int, int]]) -> None:
+        """A held turn that turned out not to be the user's: nothing of it
+        goes to the assistant and it no longer counts as released."""
+        self._unrelease(held)
+        for a, b in held:
             self.dropped_s += (b - a) / SR
 
     def _send(self, chunk: np.ndarray, a: int, events: list[dict[str, Any]]) -> None:

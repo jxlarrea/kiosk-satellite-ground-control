@@ -619,13 +619,15 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
     vm.hub.publish({"type": "session_start", "session": sid, "device_id": device_id, "mode": mode})
 
     audio_started = False
+    kiosk_closed = False
     sent = SentAudio(session.cfg.keep_s) if mode == "follow" and vm.sessions.keep_audio else None
 
     async def send(events: list[dict[str, Any]]) -> None:
         nonlocal audio_started
+        can_stream = not ws.closed and not (mode == "follow" and kiosk_closed)
         for e in events:
             if e["type"] == "audio":
-                if not ws.closed:
+                if can_stream:
                     pcm = float_to_pcm16(e["audio"])
                     await ws.send_bytes(pcm)
                     audio_started = True
@@ -633,7 +635,7 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
                         sent.add(pcm, silence=bool(e.get("keepalive") or e.get("tail")))
                 continue
             if e["type"] == "keepalive":
-                if not ws.closed:
+                if can_stream:
                     await ws.send_json(e)
                     # Assist kiosks turn this request into silence while
                     # waiting for the first binary audio packet.
@@ -693,10 +695,12 @@ async def session_ws(request: web.Request) -> web.WebSocketResponse:
         _LOG.exception("session %s from %s failed", sid, who)
         raise
     finally:
+        kiosk_closed = True
         vm.status.sessions -= 1
         if kiosk:
             kiosk.in_session = False
-        await send(await vm.run(session.finish))
+        done = (lambda: session.finish(closed=True)) if mode == "follow" else session.finish
+        await send(await vm.run(done))
         stats = next((e for e in kept if e["type"] == "stats"), {})
         _LOG.info("session %s from %s ended: %s%s", sid, who, _session_text(stats, kept),
                   f", closed by the kiosk: {ended_by.replace('_', ' ')}" if ended_by else "")

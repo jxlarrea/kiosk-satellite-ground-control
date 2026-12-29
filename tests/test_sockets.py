@@ -795,3 +795,68 @@ async def test_counts_since_a_time(client):
     later = await (await client.get("/api/sessions/counts", params={"since": "99999999999"}, headers=GOOD)).json()
     assert later["voice"]["total"] == 0
     assert (await client.get("/api/sessions/counts", params={"since": "noon"}, headers=GOOD)).status == 400
+
+
+async def test_follow_closed_mid_turn_does_not_isolate_or_book_held_audio(client, speakers, voice, monkeypatch):
+    """When a kiosk ends a session while Isolation still holds a turn, the
+    held turn is neither isolated nor saved in SentAudio as if it reached the
+    assistant (#56)."""
+    import base64
+
+    vm = client.app[VM]
+    ana = await (await client.post("/api/people", json={"name": "Ana"}, headers=GOOD)).json()
+    await client.post(f"/api/people/{ana['id']}/enroll", data=wav_bytes(voice[speakers[0]]["enroll"]), headers=GOOD)
+    user = voice[speakers[0]]["test"]
+    anchor_b64 = base64.b64encode(float_to_pcm16(voice[speakers[0]]["enroll"][:int(1.6 * SR)])).decode()
+    isolator_calls = 0
+
+    class SpyIsolator:
+        on_gpu = False
+
+        def clean(self, audio, voiceprint):
+            nonlocal isolator_calls
+            isolator_calls += 1
+            return audio
+
+    monkeypatch.setattr(vm, "isolator", lambda: SpyIsolator())
+    ws = await client.ws_connect("/api/session")
+    await ws.send_json({
+        "type": "start", "token": "good", "ticket": approve(client), "device_id": "k1",
+        "mode": "follow", "assistant": "assist", "anchor": anchor_b64,
+    })
+    sid = (await next_of(ws, "ready"))["session"]
+    # Continuous speech with no trailing silence, then the kiosk closes early.
+    for c in chunks(user[:int(2.8 * SR)]):
+        await ws.send_bytes(float_to_pcm16(c))
+    await ws.send_json({"type": "end", "reason": "done"})
+
+    got_events: list[str] = []
+    stream = bytearray()
+    stats = None
+    while stats is None:
+        msg = await asyncio.wait_for(ws.receive(), 10)
+        if msg.type == WSMsgType.BINARY:
+            assert "end_ack" not in got_events
+            stream.extend(msg.data)
+        elif msg.type == WSMsgType.TEXT:
+            d = msg.json()
+            got_events.append(d["type"])
+            if d["type"] == "keepalive":
+                stream.extend(bytes(d["ms"] * 32))
+            elif d["type"] == "stats":
+                stats = d
+        else:
+            raise AssertionError("socket ended before stats")
+
+    assert isolator_calls == 0
+    assert "turn_start" in got_events and "turn_end" not in got_events
+    assert stats["released_s"] == 0.0 and stats["end"] is None and stats.get("isolated_ms") == 0
+    await asyncio.sleep(0.2)
+    saved = vm.sessions.get(sid)
+    assert saved["released"] == [] and saved["ended_by"] == "done"
+    assert saved["sent_samples"] == len(stream) // 2
+    clean = await (await client.get(f"/api/sessions/{sid}/audio/clean", headers=GOOD)).read()
+    with wave.open(io.BytesIO(clean), "rb") as w:
+        pcm = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
+    assert len(pcm) == saved["sent_samples"] and not np.any(pcm)
+
