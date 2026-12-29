@@ -389,7 +389,7 @@ Thank you to everyone who supports my work through [Buy Me a Coffee](https://buy
 
 ## License and credits
 
-Free for personal, non-commercial use under [CC BY-NC-ND 4.0](LICENSE). Commercial use and redistribution of modified builds are not permitted.
+Ground Control is source available and free for personal, non-commercial use under [CC BY-NC-ND 4.0](LICENSE). Commercial use and redistribution of modified builds are not permitted. Commercial use includes use in hotels, offices, other businesses and properties you rent out.
 
 Each model's license is in `models/` in a file named after the model. ReDimNet2 by Palabra.ai and Silero VAD by the Silero Team keep their MIT licenses.
 
